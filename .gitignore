@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+worker/node_modules/
+
+# Build output
+/build
+build.zip
+*.map
+
+# Local environment & private Wrangler config
+.env.local
+.env.development
+.env.development.local
+.env.test.local
+.env.production.local
+worker/.dev.vars
+worker/wrangler.jsonc
+worker/.wrangler/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
