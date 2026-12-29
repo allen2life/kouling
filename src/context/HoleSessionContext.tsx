@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Link, Outlet, useLocation, useParams } from 'react-router-dom';
+import LoongDockButton from '../components/LoongDockButton';
 import {
   ApiError,
   burnOpenMessage,
@@ -728,9 +729,12 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                 {import.meta.env.VITE_SITE_NAME || '口令树洞'}
               </span>
             </Link>
-            <Link to="/" className="text-sm text-gray-600 hover:text-primary">
-              返回首页
-            </Link>
+            <div className="flex items-center gap-3">
+              <Link to="/" className="text-sm text-gray-600 hover:text-primary">
+                返回首页
+              </Link>
+              <LoongDockButton />
+            </div>
           </div>
         </header>
 

@@ -1,0 +1,25 @@
+{
+  "name": "口令树洞 - 一个口令，传送信息",
+  "short_name": "口令树洞",
+  "description": "输入三段口令即可进入专属树洞，实时跨端传送文字、代码、图片、WebRTC P2P 大文件与阅后即焚密信；无需注册。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F3F4F6",
+  "theme_color": "#4F46E5",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

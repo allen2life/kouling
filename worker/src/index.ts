@@ -858,6 +858,16 @@ async function routeApi(request: Request, env: Env, ctx?: ExecutionContext): Pro
     return new Response(null, { status: 204, headers });
   }
 
+  if (pathname === '/api/health' && (method === 'GET' || method === 'HEAD')) {
+    const body = method === 'HEAD' ? null : JSON.stringify({ status: 'ok', service: 'kouling' });
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
   if (pathname === '/api/enter' && method === 'POST') {
     return handleEnter(request, env);
   }

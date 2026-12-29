@@ -929,3 +929,37 @@ test('10. p2p-bind 同步更新并广播 senderTag，/api/stats 启用短时缓�
   const body2 = await stats2.json();
   assert.deepEqual(body2, body1);
 });
+
+test('11. /api/health 与静态生态元数据（version.json / manifest.json / robots.txt / app-build）', async () => {
+  const healthGet = await apiFetch('/api/health');
+  assert.equal(healthGet.status, 200);
+  assert.equal(healthGet.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await healthGet.json(), { status: 'ok', service: 'kouling' });
+
+  const healthHead = await apiFetch('/api/health', { method: 'HEAD' });
+  assert.equal(healthHead.status, 200);
+
+  const versionRes = await apiFetch('/version.json');
+  assert.equal(versionRes.status, 200);
+  const versionData = await versionRes.json();
+  assert.equal(versionData.app, 'kouling');
+  assert.ok(typeof versionData.build === 'string' && versionData.build.length > 0);
+
+  const manifestRes = await apiFetch('/manifest.json');
+  assert.equal(manifestRes.status, 200);
+  const manifestData = await manifestRes.json();
+  assert.equal(manifestData.short_name, '口令树洞');
+
+  const robotsRes = await apiFetch('/robots.txt');
+  assert.equal(robotsRes.status, 200);
+  assert.match(await robotsRes.text(), /Disallow:\s*\/hole\//);
+
+  const homeRes = await apiFetch('/', { headers: { Accept: 'text/html' } });
+  assert.equal(homeRes.status, 200);
+  const html = await homeRes.text();
+  assert.match(html, /<meta name="app-build" content="[^"]+"/);
+  assert.doesNotMatch(html, /__APP_BUILD__/);
+  assert.match(html, /loongclan\.xyz\/js\/dock\.js/);
+  assert.match(html, /data-app-id="kouling"/);
+  assert.match(html, /data-floating="false"/);
+});

@@ -5,6 +5,7 @@ import { deriveRoomCredentials, isValidParts, randomPwdParts } from '../pwd';
 import { saveRoomToken } from '../identity';
 import PasswordBoxes from '../components/PasswordBoxes';
 import Footer from '../components/Footer';
+import LoongDockButton from '../components/LoongDockButton';
 
 export default function Home() {
   const navigate = useNavigate();
@@ -52,16 +53,19 @@ export default function Home() {
     <div className="min-h-screen bg-gray-100 flex flex-col">
       {/* 经典顶部导航栏 */}
       <header className="w-full bg-white/90 backdrop-blur-sm border-b border-gray-200">
-        <div className="max-w-7xl mx-auto px-4 py-3.5 flex justify-between items-center">
-          <div className="flex items-center space-x-2.5">
-            <img src="/logo.png" alt="口令树洞" className="h-8 w-8" />
+        <div className="max-w-7xl mx-auto px-4 py-3.5 flex justify-between items-center gap-3">
+          <div className="flex items-center space-x-2.5 min-w-0">
+            <img src="/logo.png" alt="口令树洞" className="h-8 w-8 shrink-0" />
             <span className="text-base font-bold text-primary leading-tight">
               口令树洞
               <br />
               <span className="text-xs font-semibold">kouling.loongclan.xyz</span>
             </span>
           </div>
-          <div className="text-sm sm:text-base text-gray-700">一个口令，传送信息</div>
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            <div className="hidden sm:block text-sm sm:text-base text-gray-700">一个口令，传送信息</div>
+            <LoongDockButton />
+          </div>
         </div>
       </header>
 

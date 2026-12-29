@@ -14,6 +14,7 @@ import type { Message } from '../types';
 import MessageItem from '../components/MessageItem';
 import Modal from '../components/Modal';
 import HandwritingModal from '../components/HandwritingModal';
+import LoongDockButton from '../components/LoongDockButton';
 import { NicknameModal, OnlinePeersModal, PencilMiniIcon } from '../components/PresenceModals';
 
 const LazyCodeMirrorPane = lazy(() => import('../components/CodeMirrorPane'));
@@ -566,6 +567,8 @@ export default function Room() {
             >
               <RefreshIcon spinning={refreshing} />
             </button>
+
+            <LoongDockButton compact />
           </div>
         </div>
       </header>
