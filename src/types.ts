@@ -112,6 +112,7 @@ export interface SignalMessage {
 export type WSServerEvent =
   | { type: 'hello'; selfPeerId: string; peers: PeerInfo[]; onlineCount: number }
   | { type: 'peer-joined'; peer: PeerInfo; onlineCount: number }
+  | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string; onlineCount: number }
   | { type: 'msg.new'; message: Message }
   | { type: 'msg.update'; id: number; expireAt?: number; peerId?: string }

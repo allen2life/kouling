@@ -66,9 +66,9 @@ export function isStrictPeerId(peerId: string): boolean {
 
 export function cleanTag(raw: unknown): string {
   const s = typeof raw === 'string' ? raw : '';
-  const chars = Array.from(s);
-  const sliced = chars.slice(0, 32).join('');
-  return sliced.trim() ? sliced : '同学';
+  const stripped = s.replace(/[\r\n\0]/g, '').trim();
+  const sliced = Array.from(stripped).slice(0, 32).join('').trim();
+  return sliced ? sliced : '同学';
 }
 
 export function cleanDisplayName(raw: string, maxChars = 255): string {

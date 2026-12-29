@@ -36,3 +36,4 @@ export const RESUME_TTL_MS = 10 * 60 * 1000;
 export const CONNECT_TIMEOUT_MS = 12000;
 export const CHUNK_SIZE = 60 * 1024;
 export const FRAME_HEADER_SIZE = 37;
+export const MAX_TAG_LEN = 20;

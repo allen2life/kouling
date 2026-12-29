@@ -24,9 +24,12 @@ import {
   addSentFileId,
   getCachedRoomToken,
   getCachedToken,
-  getOrCreateTag,
+  getInitialTagState,
   getSentFileIds,
+  resetTagToRandom as resetStoredTagToRandom,
+  saveCustomTag,
   saveRoomToken,
+  type TagState,
 } from '../identity';
 import {
   deriveRoomCredentials,
@@ -65,6 +68,9 @@ export interface HoleSessionValue {
   holeId: string;
   roomTokenKnown: string;
   tag: string;
+  isCustomTag: boolean;
+  updateTag: (raw: string) => TagState;
+  resetTagToRandom: () => TagState;
   myPeerId: string;
   config: Config;
   messages: Message[];
@@ -140,7 +146,8 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  const [tag] = useState(() => getOrCreateTag());
+  const [tagState, setTagState] = useState<TagState>(() => getInitialTagState());
+  const { tag, isCustomTag } = tagState;
   const [config, setConfig] = useState<Config>(DEFAULT_CONFIG);
   const [messages, setMessages] = useState<Message[]>([]);
   const [holeStats, setHoleStats] = useState<HoleStats | null>(null);
@@ -164,6 +171,8 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
   const noticeTimerRef = useRef<number | null>(null);
   const wsRef = useRef<ChatSocket | null>(null);
   const p2pRef = useRef<P2PManager | null>(null);
+  const tagRef = useRef(tag);
+  tagRef.current = tag;
   const messagesRef = useRef<Message[]>(messages);
   messagesRef.current = messages;
   const onlinePeersRef = useRef<PeerInfo[]>(onlinePeers);
@@ -398,7 +407,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
     p2pRef.current = p2p;
     const unsubP2p = p2p.subscribe(() => setP2pTick((t) => t + 1));
 
-    const ws = new ChatSocket(holeId, MY_PEER_ID, tag, {
+    const ws = new ChatSocket(holeId, MY_PEER_ID, tagRef.current, {
       onStatus: (connected) => {
         if (disposed) return;
         setWsConnected(connected);
@@ -425,6 +434,14 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
           setOnlineCount(ev.onlineCount);
           setOnlinePeers((prev) => {
             const next = prev.some((p) => p.peerId === ev.peer.peerId) ? prev : [...prev, ev.peer];
+            onlinePeersRef.current = next;
+            return next;
+          });
+        } else if (ev.type === 'peer-updated') {
+          setOnlinePeers((prev) => {
+            const next = prev.map((p) =>
+              p.peerId === ev.peer.peerId ? { ...p, tag: ev.peer.tag } : p,
+            );
             onlinePeersRef.current = next;
             return next;
           });
@@ -550,7 +567,29 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
       const curDebug = w.__whDebug as { p2p?: P2PManager } | undefined;
       if (curDebug?.p2p === p2p) delete w.__whDebug;
     };
-  }, [authState, holeId, tag, mergeMessages, showError, syncLatest]);
+  }, [authState, holeId, mergeMessages, showError, syncLatest]);
+
+  const applyTagState = useCallback((next: TagState): TagState => {
+    setTagState(next);
+    tagRef.current = next.tag;
+    setOnlinePeers((prev) => {
+      const updated = prev.map((p) => (p.peerId === MY_PEER_ID ? { ...p, tag: next.tag } : p));
+      onlinePeersRef.current = updated;
+      return updated;
+    });
+    wsRef.current?.updateTag(next.tag);
+    return next;
+  }, []);
+
+  const updateTag = useCallback(
+    (raw: string): TagState => applyTagState(saveCustomTag(raw)),
+    [applyTagState],
+  );
+
+  const resetTagToRandom = useCallback(
+    (): TagState => applyTagState(resetStoredTagToRandom()),
+    [applyTagState],
+  );
 
   const loadEarlier = useCallback(async () => {
     if (loadingMore || !messagesRef.current.length) return;
@@ -590,10 +629,10 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
 
   const bindPeerHandler = useCallback(
     async (msgId: number, peerId: string) => {
-      const r = await p2pBind(holeId, msgId, peerId, tag);
+      const r = await p2pBind(holeId, msgId, peerId, tagRef.current);
       setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, peerId: r.peerId } : m)));
     },
-    [holeId, tag],
+    [holeId],
   );
 
   const markSentFile = useCallback((fileId: string) => {
@@ -609,23 +648,24 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
         meta: meta ?? {},
         expireKey: expireKey || 'never',
         peerId: MY_PEER_ID,
-        senderTag: tag,
+        senderTag: tagRef.current,
       });
       mergeMessages([msg]);
       nearBottomRef.current = true;
       return msg;
     },
-    [holeId, tag, mergeMessages],
+    [holeId, mergeMessages],
   );
 
   const openBurnMessage = useCallback(
     async (msgId: number) => {
+      const currentTag = tagRef.current;
       try {
-        const res = await burnOpenMessage(holeId, msgId, tag);
+        const res = await burnOpenMessage(holeId, msgId, currentTag);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
-              ? { ...m, burned: true, burnedBy: tag, burnedAt: Math.floor(Date.now() / 1000) }
+              ? { ...m, burned: true, burnedBy: currentTag, burnedAt: Math.floor(Date.now() / 1000) }
               : m,
           ),
         );
@@ -640,7 +680,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
         throw err;
       }
     },
-    [holeId, tag],
+    [holeId],
   );
 
   const clearLastBurnNotice = useCallback(() => setLastBurnNotice(null), []);
@@ -743,6 +783,9 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
         holeId,
         roomTokenKnown,
         tag,
+        isCustomTag,
+        updateTag,
+        resetTagToRandom,
         myPeerId: MY_PEER_ID,
         config,
         messages,

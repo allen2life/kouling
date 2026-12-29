@@ -767,3 +767,52 @@ test('7. SPA 深链接刷新回退 (/hole/:holeId 与 /hole/:holeId/burn)', asyn
     assert.match(html, /<div id="root"><\/div>/i);
   }
 });
+
+test('8. WebSocket 实时改名（peer-rename -> peer-updated、清洗与新成员 hello 同步）', async () => {
+  const { token } = await enter('ws.rename.1');
+  const wsBase = String(baseUrl).replace(/^http/, 'ws').replace(/\/$/, '');
+
+  async function issueTicket() {
+    const res = await apiFetch('/api/ws-ticket', {
+      method: 'POST',
+      headers: authHeaders(token),
+    });
+    assert.equal(res.status, 200);
+    const { ticket } = await res.json();
+    return ticket;
+  }
+
+  const clientA = await openWs(
+    `${wsBase}/ws?ticket=${encodeURIComponent(await issueTicket())}&peerId=ren-a&tag=OldA`,
+  );
+  await clientA.waitFor((m) => m.type === 'hello');
+
+  const clientB = await openWs(
+    `${wsBase}/ws?ticket=${encodeURIComponent(await issueTicket())}&peerId=ren-b&tag=Bob`,
+  );
+  await clientB.waitFor((m) => m.type === 'hello' && m.onlineCount === 2);
+
+  // 客户端 A 发送包含控制字符和首尾空白的新昵称
+  clientA.ws.send(JSON.stringify({ type: 'peer-rename', tag: '  新昵称\r\n\0测试  ' }));
+
+  const updatedB = await clientB.waitFor(
+    (m) => m.type === 'peer-updated' && m.peer?.peerId === 'ren-a',
+  );
+  assert.equal(updatedB.peer.tag, '新昵称测试');
+
+  const updatedA = await clientA.waitFor(
+    (m) => m.type === 'peer-updated' && m.peer?.peerId === 'ren-a',
+  );
+  assert.equal(updatedA.peer.tag, '新昵称测试');
+
+  // 新加入的客户端 C 在 hello.peers 中应直接看到客户端 A 的新昵称
+  const clientC = await openWs(
+    `${wsBase}/ws?ticket=${encodeURIComponent(await issueTicket())}&peerId=ren-c&tag=Carol`,
+  );
+  const helloC = await clientC.waitFor((m) => m.type === 'hello' && m.onlineCount === 3);
+  const peerAInHello = helloC.peers.find((p) => p.peerId === 'ren-a');
+  assert.ok(peerAInHello, 'client A must appear in hello.peers');
+  assert.equal(peerAInHello.tag, '新昵称测试');
+
+  await Promise.all([clientA.close(), clientB.close(), clientC.close()]);
+});

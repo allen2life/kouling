@@ -14,6 +14,7 @@ import type { Message } from '../types';
 import MessageItem from '../components/MessageItem';
 import Modal from '../components/Modal';
 import HandwritingModal from '../components/HandwritingModal';
+import { NicknameModal, OnlinePeersModal, PencilMiniIcon } from '../components/PresenceModals';
 
 const LazyCodeMirrorPane = lazy(() => import('../components/CodeMirrorPane'));
 
@@ -32,6 +33,9 @@ export default function Room() {
     holeId,
     roomTokenKnown,
     tag,
+    isCustomTag,
+    updateTag,
+    resetTagToRandom,
     myPeerId,
     config,
     messages,
@@ -68,6 +72,8 @@ export default function Room() {
   } = useHoleSession();
 
   const [activeExtendMsgId, setActiveExtendMsgId] = useState<number | null>(null);
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
+  const [peersModalOpen, setPeersModalOpen] = useState(false);
 
   // 输入区与分栏状态
   const [inputKind, setInputKind] = useState<'text' | 'code'>('text');
@@ -494,10 +500,10 @@ export default function Room() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0 text-xs text-gray-500">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 text-xs text-gray-500">
             <Link
               to={`/hole/${encodeURIComponent(holeId)}/burn`}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-medium transition-colors"
+              className="shrink-0 inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-medium transition-colors"
               title="进入全屏沉浸「焚语秘境」（共享当前实时连接）"
             >
               <span aria-hidden="true">🔥</span>
@@ -509,21 +515,39 @@ export default function Room() {
               )}
             </Link>
 
-            <div
-              className="flex items-center gap-1.5"
-              title={wsConnected ? '实时连接正常' : '正在重新连接'}
+            <button
+              type="button"
+              onClick={() => setNicknameModalOpen(true)}
+              title={`当前昵称：${tag}（点击修改）`}
+              aria-label={`修改昵称，当前为 ${tag}`}
+              className="inline-flex items-center gap-1 min-w-0 max-w-[92px] sm:max-w-[144px] px-2 sm:px-2.5 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200/80 border border-gray-200 text-gray-700 font-medium transition-colors"
+            >
+              <span className="truncate">{tag}</span>
+              <PencilMiniIcon />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPeersModalOpen(true)}
+              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-full hover:bg-gray-100 transition-colors"
+              title={wsConnected ? '查看在线成员（实时连接正常）' : '查看在线成员（正在重新连接）'}
+              aria-label={`查看在线成员，当前 ${onlineCount} 人在线`}
             >
               <span
-                className={`w-2 h-2 rounded-full ${
+                className={`w-2 h-2 rounded-full shrink-0 ${
                   wsConnected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
                 }`}
               />
-              <span className="text-gray-700 font-medium">{onlineCount} 人在线</span>
-            </div>
+              <span className="text-gray-700 font-medium">
+                {onlineCount}
+                <span className="hidden sm:inline"> 人在线</span>
+                <span className="sm:hidden"> 人</span>
+              </span>
+            </button>
 
             {holeStats && (
               <div
-                className="hidden sm:flex items-center gap-1 text-xs text-gray-500"
+                className="hidden sm:flex shrink-0 items-center gap-1 text-xs text-gray-500"
                 title={`本洞有效消息 ${holeStats.validMessages} 条，占用 ${formatBytes(holeStats.validBytes)}`}
               >
                 <span>{fmtNumber(holeStats.validMessages)} 条</span>
@@ -536,7 +560,7 @@ export default function Room() {
               type="button"
               onClick={() => void handleManualRefresh()}
               disabled={refreshing}
-              className="p-1.5 text-gray-500 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors"
+              className="shrink-0 p-1.5 text-gray-500 hover:text-gray-800 hover:bg-gray-100 rounded-lg transition-colors"
               title="手动刷新"
               aria-label="刷新消息"
             >
@@ -1122,6 +1146,30 @@ export default function Room() {
         onClose={() => setHandwritingOpen(false)}
         onSend={uploadImageDirect}
       />
+
+      {nicknameModalOpen && (
+        <NicknameModal
+          currentTag={tag}
+          isCustomTag={isCustomTag}
+          onSave={updateTag}
+          onReset={resetTagToRandom}
+          onClose={() => setNicknameModalOpen(false)}
+        />
+      )}
+
+      {peersModalOpen && (
+        <OnlinePeersModal
+          peers={onlinePeers}
+          myPeerId={myPeerId}
+          myTag={tag}
+          wsConnected={wsConnected}
+          onEditNickname={() => {
+            setPeersModalOpen(false);
+            setNicknameModalOpen(true);
+          }}
+          onClose={() => setPeersModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

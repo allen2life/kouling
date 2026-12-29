@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   MAX_MESSAGES_PER_MIN,
+  MAX_RENAME_PER_10S,
   MAX_SIGNAL_BYTES,
   MAX_SIGNAL_PER_10S,
   MAX_UPLOADS_PER_MIN,
@@ -23,6 +24,7 @@ const encoder = new TextEncoder();
 
 export class HoleRoom extends DurableObject<Env> {
   private signalHits = new Map<string, number[]>();
+  private renameHits = new Map<string, number[]>();
   private rateHits = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -67,6 +69,20 @@ export class HoleRoom extends DurableObject<Env> {
     return true;
   }
 
+  private allowRename(peerId: string): boolean {
+    const now = Date.now();
+    const cutoff = now - 10_000;
+    const prev = this.renameHits.get(peerId) ?? [];
+    const next = prev.filter((t) => t > cutoff);
+    if (next.length >= MAX_RENAME_PER_10S) {
+      this.renameHits.set(peerId, next);
+      return false;
+    }
+    next.push(now);
+    this.renameHits.set(peerId, next);
+    return true;
+  }
+
   private getPeers(exclude?: WebSocket): PeerInfo[] {
     const seen = new Set<string>();
     const peers: PeerInfo[] = [];
@@ -102,6 +118,7 @@ export class HoleRoom extends DurableObject<Env> {
     const stillOnline = remainingPeers.some((p) => p.peerId === att.peerId);
     if (!stillOnline) {
       this.signalHits.delete(att.peerId);
+      this.renameHits.delete(att.peerId);
       const ev = JSON.stringify({
         type: 'peer-left',
         peerId: att.peerId,
@@ -216,9 +233,9 @@ export class HoleRoom extends DurableObject<Env> {
     if (typeof message !== 'string') return;
     if (encoder.encode(message).byteLength > MAX_SIGNAL_BYTES) return;
 
-    let parsed: { type?: string; to?: string; data?: unknown };
+    let parsed: { type?: string; to?: string; data?: unknown; tag?: unknown };
     try {
-      parsed = JSON.parse(message) as { type?: string; to?: string; data?: unknown };
+      parsed = JSON.parse(message) as { type?: string; to?: string; data?: unknown; tag?: unknown };
     } catch {
       return;
     }
@@ -229,6 +246,22 @@ export class HoleRoom extends DurableObject<Env> {
       } catch {
         // ignore
       }
+      return;
+    }
+
+    if (parsed.type === 'peer-rename') {
+      if (typeof parsed.tag !== 'string') return;
+      const att = ws.deserializeAttachment() as PeerAttachment | null;
+      if (!att?.peerId) return;
+      if (!this.allowRename(att.peerId)) return;
+      const nextTag = cleanTag(parsed.tag);
+      if (nextTag === att.tag) return;
+      ws.serializeAttachment({ peerId: att.peerId, tag: nextTag });
+      const ev = JSON.stringify({
+        type: 'peer-updated',
+        peer: { peerId: att.peerId, tag: nextTag },
+      });
+      this.broadcastPayload(ev);
       return;
     }
 

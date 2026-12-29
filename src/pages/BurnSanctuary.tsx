@@ -12,6 +12,7 @@ import { encodeInkStrokes } from '../burn/inkCodec';
 import InkDissolveCanvas from '../burn/InkDissolveCanvas';
 import InkPadCanvas, { type InkPadHandle } from '../burn/InkPadCanvas';
 import Modal from '../components/Modal';
+import { NicknameModal, OnlinePeersModal, PencilMiniIcon } from '../components/PresenceModals';
 import { useHoleSession } from '../context/HoleSessionContext';
 import { formatShortHash } from '../pwd';
 import type { Message } from '../types';
@@ -21,10 +22,15 @@ const AUTO_SEND_MS = 2800;
 export default function BurnSanctuary() {
   const {
     holeId,
+    tag,
+    isCustomTag,
+    updateTag,
+    resetTagToRandom,
     myPeerId,
     config,
     messages,
     onlineCount,
+    onlinePeers,
     wsConnected,
     sendBurnMessage,
     openBurnMessage,
@@ -48,6 +54,8 @@ export default function BurnSanctuary() {
     runId: number;
   } | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
+  const [peersModalOpen, setPeersModalOpen] = useState(false);
   const [confirmSelfOpen, setConfirmSelfOpen] = useState<Message | null>(null);
   const [revealed, setRevealed] = useState<{
     text: string;
@@ -262,41 +270,67 @@ export default function BurnSanctuary() {
       {isParchment && <div className="wh-parchment-grain" aria-hidden="true" />}
 
       {/* 极简低调顶部工具栏 */}
-      <header className="relative z-20 shrink-0 px-4 sm:px-6 py-3 flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="relative z-20 shrink-0 px-3 sm:px-6 py-3 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <Link
             to={`/hole/${encodeURIComponent(holeId)}`}
-            className={`px-3 py-1.5 rounded-full border transition-colors shrink-0 ${
+            className={`px-2.5 sm:px-3 py-1.5 rounded-full border transition-colors shrink-0 whitespace-nowrap ${
               isParchment
                 ? 'border-amber-900/20 bg-white/40 hover:bg-white/70 text-amber-950'
                 : 'border-amber-100/15 bg-white/5 hover:bg-white/10 text-amber-50'
             }`}
           >
-            ← 返回树洞
+            ← <span className="hidden sm:inline">返回树洞</span>
+            <span className="sm:hidden">返回</span>
           </Link>
           <span className="font-mono opacity-65 truncate hidden sm:inline">
             {formatShortHash(holeId)}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <span
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${
-              isParchment ? 'bg-amber-900/10 text-amber-900' : 'bg-white/5 text-amber-100/80'
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setNicknameModalOpen(true)}
+            title={`当前昵称：${tag}（点击修改）`}
+            aria-label={`修改昵称，当前为 ${tag}`}
+            className={`inline-flex items-center gap-1 min-w-0 max-w-[92px] sm:max-w-[144px] px-2 sm:px-2.5 py-1.5 rounded-full border transition-colors ${
+              isParchment
+                ? 'border-amber-900/20 bg-white/40 hover:bg-white/70 text-amber-950'
+                : 'border-white/15 bg-white/5 hover:bg-white/10 text-amber-50'
+            }`}
+          >
+            <span className="truncate">{tag}</span>
+            <PencilMiniIcon />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPeersModalOpen(true)}
+            title={wsConnected ? '查看在线成员（实时连接正常）' : '查看在线成员（正在重新连接）'}
+            aria-label={`查看在线成员，当前 ${onlineCount} 人在线`}
+            className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-full border transition-colors ${
+              isParchment
+                ? 'border-amber-900/20 bg-amber-900/10 hover:bg-amber-900/15 text-amber-900'
+                : 'border-white/15 bg-white/5 hover:bg-white/10 text-amber-100/85'
             }`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 wsConnected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
               }`}
             />
-            {onlineCount} 人在线
-          </span>
+            <span>
+              {onlineCount}
+              <span className="hidden sm:inline"> 人在线</span>
+              <span className="sm:hidden"> 人</span>
+            </span>
+          </button>
 
           <button
             type="button"
             onClick={() => setQueueOpen(true)}
-            className={`px-2.5 py-1.5 rounded-full border transition-colors ${
+            className={`shrink-0 whitespace-nowrap px-2 sm:px-2.5 py-1.5 rounded-full border transition-colors ${
               unreadBurns.length > 0
                 ? isParchment
                   ? 'border-rose-700/40 bg-rose-700 text-amber-50'
@@ -313,20 +347,21 @@ export default function BurnSanctuary() {
           <button
             type="button"
             onClick={toggleSkin}
-            className={`px-2.5 py-1.5 rounded-full border transition-colors ${
+            className={`shrink-0 whitespace-nowrap px-2 sm:px-2.5 py-1.5 rounded-full border transition-colors ${
               isParchment
                 ? 'border-amber-900/20 bg-white/40 hover:bg-white/70'
                 : 'border-white/15 bg-white/5 hover:bg-white/10'
             }`}
             title="切换皮肤"
           >
-            {isParchment ? '🌙 星夜' : '📜 羊皮'}
+            <span className="hidden sm:inline">{isParchment ? '🌙 星夜' : '📜 羊皮'}</span>
+            <span className="sm:hidden">{isParchment ? '🌙' : '📜'}</span>
           </button>
 
           <button
             type="button"
             onClick={toggleSound}
-            className={`px-2.5 py-1.5 rounded-full border transition-colors ${
+            className={`shrink-0 px-2 sm:px-2.5 py-1.5 rounded-full border transition-colors ${
               isParchment
                 ? 'border-amber-900/20 bg-white/40 hover:bg-white/70'
                 : 'border-white/15 bg-white/5 hover:bg-white/10'
@@ -656,6 +691,30 @@ export default function BurnSanctuary() {
             </button>
           </div>
         </Modal>
+      )}
+
+      {nicknameModalOpen && (
+        <NicknameModal
+          currentTag={tag}
+          isCustomTag={isCustomTag}
+          onSave={updateTag}
+          onReset={resetTagToRandom}
+          onClose={() => setNicknameModalOpen(false)}
+        />
+      )}
+
+      {peersModalOpen && (
+        <OnlinePeersModal
+          peers={onlinePeers}
+          myPeerId={myPeerId}
+          myTag={tag}
+          wsConnected={wsConnected}
+          onEditNickname={() => {
+            setPeersModalOpen(false);
+            setNicknameModalOpen(true);
+          }}
+          onClose={() => setPeersModalOpen(false)}
+        />
       )}
     </div>
   );

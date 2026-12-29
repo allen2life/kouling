@@ -98,6 +98,11 @@ export class ChatSocket {
             this.peers = [...this.peers, p];
           }
           this.onlineCount = msg.onlineCount ?? this.peers.length;
+        } else if (msg.type === 'peer-updated') {
+          const p = msg.peer;
+          if (p) {
+            this.peers = this.peers.map((x) => (x.peerId === p.peerId ? { ...x, tag: p.tag } : x));
+          }
         } else if (msg.type === 'peer-left') {
           this.peers = this.peers.filter((p) => p.peerId !== msg.peerId);
           this.onlineCount = msg.onlineCount ?? this.peers.length;
@@ -144,6 +149,15 @@ export class ChatSocket {
   sendSignal(to: string, data: SignalData): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'signal', to, data }));
+      return true;
+    }
+    return false;
+  }
+
+  updateTag(newTag: string): boolean {
+    this.tag = newTag;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'peer-rename', tag: newTag }));
       return true;
     }
     return false;

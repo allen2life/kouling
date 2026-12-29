@@ -255,9 +255,20 @@ export default function MessageItem({
   return (
     <article className="bg-white rounded-lg shadow-sm border border-gray-200/80 p-3.5 sm:p-4 space-y-2">
       <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
-        <span className="text-xxs sm:text-xs text-gray-500">
-          @{formatTime(message.createdAt)} ({formatRemain(message.expireAt, nowSec)})
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0 text-xxs sm:text-xs text-gray-500">
+          <span className="truncate font-medium text-gray-600">
+            {message.senderTag || '匿名信使'}
+          </span>
+          {message.peerId && message.peerId === myPeerId && (
+            <span className="shrink-0 text-[10px] leading-4 px-1 rounded bg-gray-100 text-gray-500">
+              我
+            </span>
+          )}
+          <span className="shrink-0 text-gray-300" aria-hidden="true">·</span>
+          <span className="shrink-0">
+            @{formatTime(message.createdAt)} ({formatRemain(message.expireAt, nowSec)})
+          </span>
+        </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"

@@ -42,6 +42,7 @@ export const TOKEN_TTL_SECONDS = 6 * 3600; // 6h
 export const WS_TICKET_TTL_SECONDS = 30;
 export const MAX_SIGNAL_BYTES = 128 * 1024;
 export const MAX_SIGNAL_PER_10S = 120;
+export const MAX_RENAME_PER_10S = 10;
 export const MAX_MESSAGES_PER_MIN = 120;
 export const MAX_UPLOADS_PER_MIN = 10;
 
