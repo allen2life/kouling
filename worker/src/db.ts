@@ -1,4 +1,4 @@
-import { randomHex } from './utils';
+import { constantTimeEqual } from './utils';
 import type { HoleRow, HoleStats, MessageDTO, MessageKind, MessageRow, Stats } from './types';
 
 function parseMetaJson(raw: string | null | undefined): Record<string, unknown> {
@@ -31,39 +31,43 @@ export function rowToDto(row: MessageRow): MessageDTO {
 
 export async function enterHole(
   db: D1Database,
-  pwd: string,
+  roomHash: string,
+  roomToken: string,
   now: number,
-): Promise<{ hole: HoleRow; created: boolean }> {
+): Promise<{ hole: HoleRow; created: boolean; matched: boolean }> {
   const existing = await db
-    .prepare('SELECT id, pwd, created_at, last_active_at FROM holes WHERE pwd = ?')
-    .bind(pwd)
+    .prepare('SELECT id, room_token, created_at, last_active_at FROM holes WHERE id = ?')
+    .bind(roomHash)
     .first<HoleRow>();
 
   if (existing) {
+    if (!constantTimeEqual(existing.room_token, roomToken)) {
+      return { hole: existing, created: false, matched: false };
+    }
     await db
       .prepare('UPDATE holes SET last_active_at = ? WHERE id = ?')
       .bind(now, existing.id)
       .run();
-    return { hole: { ...existing, last_active_at: now }, created: false };
+    return { hole: { ...existing, last_active_at: now }, created: false, matched: true };
   }
 
-  const newId = randomHex(16);
   await db
     .prepare(
-      'INSERT OR IGNORE INTO holes (id, pwd, created_at, last_active_at) VALUES (?, ?, ?, ?)',
+      'INSERT OR IGNORE INTO holes (id, room_token, created_at, last_active_at) VALUES (?, ?, ?, ?)',
     )
-    .bind(newId, pwd, now, now)
+    .bind(roomHash, roomToken, now, now)
     .run();
 
   const row = await db
-    .prepare('SELECT id, pwd, created_at, last_active_at FROM holes WHERE pwd = ?')
-    .bind(pwd)
+    .prepare('SELECT id, room_token, created_at, last_active_at FROM holes WHERE id = ?')
+    .bind(roomHash)
     .first<HoleRow>();
 
   if (!row) {
     throw new Error('Failed to create or load hole');
   }
-  return { hole: row, created: row.id === newId };
+  const matched = constantTimeEqual(row.room_token, roomToken);
+  return { hole: row, created: matched && row.created_at === now, matched };
 }
 
 export async function createMessage(

@@ -17,7 +17,7 @@ export type MessageKind = 'text' | 'code' | 'file' | 'p2p_file' | 'burn';
 
 export interface HoleRow {
   id: string;
-  pwd: string;
+  room_token: string;
   created_at: number;
   last_active_at: number;
 }

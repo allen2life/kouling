@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS holes (
-  id TEXT PRIMARY KEY,
-  pwd TEXT NOT NULL UNIQUE COLLATE BINARY,
+  id TEXT PRIMARY KEY, -- 64 位小写十六进制 roomHash = SHA-256(UTF-8(passphrase + ":id"))
+  room_token TEXT NOT NULL, -- 64 位小写十六进制 roomToken = SHA-256(UTF-8(passphrase + ":auth"))
   created_at INTEGER NOT NULL,
   last_active_at INTEGER NOT NULL
 );

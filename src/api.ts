@@ -1,31 +1,35 @@
-import { clearCachedToken, getCachedToken, getPwdForHole, cacheToken } from './identity';
+import { clearCachedToken, getCachedRoomToken, getCachedToken, cacheToken } from './identity';
 import type { BurnOpenResponse, Config, EnterResponse, HoleStats, Message, MessageKind, Stats } from './types';
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  errCode?: string;
+  constructor(message: string, status: number, errCode?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.errCode = errCode;
   }
 }
 
 async function parseError(res: Response): Promise<ApiError> {
   let msg = `请求失败（HTTP ${res.status}）`;
+  let errCode: string | undefined;
   try {
     const data = await res.json();
     if (data && typeof data.error === 'string') msg = data.error;
+    if (data && typeof data.err_code === 'string') errCode = data.err_code;
   } catch {
     // 非 JSON 响应保留默认提示
   }
-  return new ApiError(msg, res.status);
+  return new ApiError(msg, res.status, errCode);
 }
 
-export async function enterHole(pwd: string): Promise<EnterResponse> {
+export async function enterHole(roomHash: string, roomToken: string): Promise<EnterResponse> {
   const res = await fetch('/api/enter', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pwd }),
+    body: JSON.stringify({ roomHash, roomToken }),
   });
   if (!res.ok) throw await parseError(res);
   const data = (await res.json()) as EnterResponse;
@@ -61,9 +65,9 @@ async function authFetch(
   const res = await fetch(path, { ...init, headers });
   if (res.status === 401 && !retried) {
     clearCachedToken(holeId);
-    const pwd = getPwdForHole(holeId);
-    if (pwd) {
-      await enterHole(pwd);
+    const roomToken = getCachedRoomToken(holeId);
+    if (roomToken) {
+      await enterHole(holeId, roomToken);
       return authFetch(holeId, path, init, true);
     }
   }
@@ -119,10 +123,10 @@ export function uploadFile(
       xhr.onload = async () => {
         if (xhr.status === 401) {
           clearCachedToken(holeId);
-          const pwd = getPwdForHole(holeId);
-          if (pwd) {
+          const roomToken = getCachedRoomToken(holeId);
+          if (roomToken) {
             try {
-              await enterHole(pwd);
+              await enterHole(holeId, roomToken);
               resolve(await doUpload(getCachedToken(holeId)));
               return;
             } catch (err) {

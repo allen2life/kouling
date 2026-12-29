@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTestHarness } from 'wrangler';
+import {
+  deriveRoomCredentials,
+  sha256Hex,
+  splitPastedPassphrase,
+} from '../../src/pwd.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,14 +58,25 @@ async function applyMigrationSql(db, sqlText) {
   }
 }
 
-async function enter(pwd) {
+function nodeDerive(passphrase) {
+  return {
+    roomHash: crypto.createHash('sha256').update(`${passphrase}:id`, 'utf8').digest('hex'),
+    roomToken: crypto.createHash('sha256').update(`${passphrase}:auth`, 'utf8').digest('hex'),
+  };
+}
+
+async function enter(passphrase) {
+  const { roomHash, roomToken } = nodeDerive(passphrase);
   const res = await apiFetch('/api/enter', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pwd }),
+    body: JSON.stringify({ roomHash, roomToken }),
   });
-  assert.equal(res.status, 200, `enter failed for ${pwd}`);
-  return await res.json();
+  assert.equal(res.status, 200, `enter failed for ${passphrase}`);
+  const body = await res.json();
+  assert.equal(body.room_token, undefined, 'response must never leak room_token');
+  assert.equal(body.roomToken, undefined, 'response must never leak roomToken');
+  return { ...body, roomHash, roomToken };
 }
 
 function buildValidPngBytes() {
@@ -161,7 +178,38 @@ test.after(async () => {
   await server.close();
 });
 
-test('1. /api/config、口令进入自动建洞、大小写敏感、HMAC 鉴权与防串洞', async () => {
+test('0. 前端口令双哈希派生与 Node crypto 字节级一致 & 粘贴拆分规则', () => {
+  const cases = [
+    ['abc', 'def', '123'],
+    ['Ab', 'Cd', '12'],
+    ['龙族', '树洞', '秘密'],
+    ['a b', 'c d', 'e f'],
+    ['  龙 族  ', '  !@#$%^&*  ', '  🐉🔥✨  '],
+    ['mixed_1', '中A-2', '🔒3!'],
+  ];
+  for (const parts of cases) {
+    const trimmed = parts.map((p) => p.trim()).join('.');
+    const expected = nodeDerive(trimmed);
+    const actual = deriveRoomCredentials(parts);
+    assert.deepEqual(actual, expected, `hash mismatch for ${JSON.stringify(parts)}`);
+    assert.equal(sha256Hex(`${trimmed}:id`), expected.roomHash);
+    assert.equal(sha256Hex(`${trimmed}:auth`), expected.roomToken);
+  }
+
+  // 粘贴拆分：含分隔符且恰好 3 段合法内容才拆；保留段内空格
+  assert.deepEqual(splitPastedPassphrase('龙 族.树洞。秘密'), ['龙 族', '树洞', '秘密']);
+  assert.deepEqual(splitPastedPassphrase('  a  ·  b c  .  d  '), ['a', 'b c', 'd']);
+  // 禁止对无分隔符普通词强行均分三段
+  assert.equal(splitPastedPassphrase('hello'), null);
+  assert.equal(splitPastedPassphrase('龙族测试词组'), null);
+  // 段数不对或含空段拒绝自动拆分
+  assert.equal(splitPastedPassphrase('a.b'), null);
+  assert.equal(splitPastedPassphrase('a.b.c.d'), null);
+  assert.equal(splitPastedPassphrase('a..c'), null);
+  assert.equal(splitPastedPassphrase('123456789.b.c'), null);
+});
+
+test('1. /api/config、双哈希建洞、拒绝明文字段、HMAC 鉴权、错 token 401 与防串洞', async () => {
   const cfgRes = await apiFetch('/api/config');
   assert.equal(cfgRes.status, 200);
   assert.equal(cfgRes.headers.get('x-content-type-options'), 'nosniff');
@@ -171,13 +219,25 @@ test('1. /api/config、口令进入自动建洞、大小写敏感、HMAC 鉴权�
   assert.ok(Array.isArray(cfg.stunUrls) && cfg.stunUrls.length >= 2);
   assert.equal(cfg.maxUnreadBurn, 50);
 
-  // 非法口令
-  const badPwd = await apiFetch('/api/enter', {
+  // 所有明文字段名（pwd / kouling / passphrase）必须返回 400 + plaintext_kouling_rejected
+  for (const key of ['pwd', 'kouling', 'passphrase']) {
+    const res = await apiFetch('/api/enter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [key]: 'Ab.Cd.12' }),
+    });
+    assert.equal(res.status, 400, `expected 400 for ${key}`);
+    const body = await res.json();
+    assert.equal(body.err_code, 'plaintext_kouling_rejected');
+  }
+
+  // 非法哈希格式
+  const badHash = await apiFetch('/api/enter', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pwd: '..' }),
+    body: JSON.stringify({ roomHash: 'short', roomToken: 'also-short' }),
   });
-  assert.equal(badPwd.status, 400);
+  assert.equal(badHash.status, 400);
 
   // 跨源 Origin 拒绝
   const evilOrigin = await apiFetch('/api/config', {
@@ -189,11 +249,20 @@ test('1. /api/config、口令进入自动建洞、大小写敏感、HMAC 鉴权�
   const a = await enter('Ab.Cd.12');
   const b = await enter('ab.cd.12');
   assert.notEqual(a.holeId, b.holeId);
+  assert.equal(a.holeId, a.roomHash);
   assert.equal(a.expiresIn, 21600);
 
-  // 重复进入返回同一 holeId
+  // 重复进入返回同一 holeId，且响应绝不泄露 room_token
   const a2 = await enter('Ab.Cd.12');
   assert.equal(a2.holeId, a.holeId);
+
+  // 同 roomHash 但错误 roomToken -> 401
+  const wrongTok = await apiFetch('/api/enter', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roomHash: a.roomHash, roomToken: b.roomToken }),
+  });
+  assert.equal(wrongTok.status, 401);
 
   // 未携带 Token -> 401
   const noAuth = await apiFetch(`/api/holes/${a.holeId}/messages`);
@@ -297,6 +366,22 @@ test('2. 消息收发、分页、延期、P2P 卡片创建与 p2p-bind', async (
 test('3. 图片上传（魔数拦截、非图片拒绝、宽高解析、R2 存取、Token 防盗链下载）', async () => {
   const { holeId, token } = await enter('img.r2.1');
   const other = await enter('img.r2.2');
+
+  // 上传表单含明文字段 -> 400 + plaintext_kouling_rejected
+  for (const key of ['pwd', 'kouling', 'passphrase']) {
+    const plainForm = new FormData();
+    plainForm.append('file', new File([buildValidPngBytes()], 'valid.png', { type: 'image/png' }));
+    plainForm.append('expireKey', '2h');
+    plainForm.append(key, 'Ab.Cd.12');
+    const plainRes = await apiFetch(`/api/holes/${holeId}/files`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: plainForm,
+    });
+    assert.equal(plainRes.status, 400, `expected 400 for form field ${key}`);
+    const body = await plainRes.json();
+    assert.equal(body.err_code, 'plaintext_kouling_rejected');
+  }
 
   // 伪造 PNG 被魔数拦截
   const fakeForm = new FormData();

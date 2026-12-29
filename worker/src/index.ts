@@ -42,17 +42,20 @@ import {
   formatMB,
   getRuntimeConfig,
   getUtf8ByteLength,
+  hasPlaintextField,
+  hasPlaintextFormField,
   isStrictPeerId,
-  isValidPwd,
+  isValidHash64,
   jsonError,
   jsonResponse,
+  normalizeHash64,
   nowUnixSec,
   randomHex,
 } from './utils';
 
 export { HoleRoom };
 
-const ALLOWED_HOLE_ID_RE = /^[0-9a-f]{32}$/;
+const ALLOWED_HOLE_ID_RE = /^[0-9a-f]{64}$/;
 
 function parseAllowedOrigins(env: Env): string[] {
   return (env.CORS_ORIGINS ?? '')
@@ -156,30 +159,50 @@ async function checkHoleRate(env: Env, holeId: string, kind: 'msg' | 'upload'): 
   return data.ok !== false;
 }
 
-async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+type JsonReadResult =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; error: Response };
+
+async function readJsonObject(request: Request): Promise<JsonReadResult> {
   try {
     const raw = await request.text();
-    if (getUtf8ByteLength(raw) > 2 * 1024 * 1024) return null;
+    if (getUtf8ByteLength(raw) > 2 * 1024 * 1024) {
+      return { ok: false, error: jsonError('请求格式错误', 400) };
+    }
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+      const obj = parsed as Record<string, unknown>;
+      if (hasPlaintextField(obj)) {
+        return {
+          ok: false,
+          error: jsonError('本服务绝不接收明文口令，请仅传输双哈希凭证', 400, 'plaintext_kouling_rejected'),
+        };
+      }
+      return { ok: true, data: obj };
     }
-    return null;
+    return { ok: false, error: jsonError('请求格式错误', 400) };
   } catch {
-    return null;
+    return { ok: false, error: jsonError('请求格式错误', 400) };
   }
 }
 
 async function handleEnter(request: Request, env: Env): Promise<Response> {
-  const data = await readJsonObject(request);
-  if (!data) return jsonError('请求格式错误', 400);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.error;
+  const data = parsed.data;
 
-  const pwd = typeof data.pwd === 'string' ? data.pwd : '';
-  if (!isValidPwd(pwd)) {
-    return jsonError('口令格式不正确', 400);
+  const rawRoomHash = data.roomHash;
+  const rawRoomToken = data.roomToken;
+  if (!isValidHash64(rawRoomHash) || !isValidHash64(rawRoomToken)) {
+    return jsonError('树洞哈希凭证格式不正确（需 64 位十六进制）', 400);
   }
+  const roomHash = normalizeHash64(rawRoomHash);
+  const roomToken = normalizeHash64(rawRoomToken);
 
-  const { hole } = await enterHole(env.DB, pwd, nowUnixSec());
+  const { hole, matched } = await enterHole(env.DB, roomHash, roomToken, nowUnixSec());
+  if (!matched) {
+    return jsonError('树洞凭证不匹配', 401);
+  }
   const token = await issueToken(env, hole.id);
   return jsonResponse({
     holeId: hole.id,
@@ -326,8 +349,9 @@ async function handleCreateMessage(
     return jsonError('发送消息太频繁，请稍后再试', 429);
   }
 
-  const data = await readJsonObject(request);
-  if (!data) return jsonError('请求格式错误', 400);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.error;
+  const data = parsed.data;
 
   const kind = String(data.kind ?? '') as MessageKind;
   let content = typeof data.content === 'string' ? data.content : '';
@@ -458,6 +482,10 @@ async function handleUploadFile(
     formData = await request.formData();
   } catch {
     return jsonError('上传表单解析失败', 400);
+  }
+
+  if (hasPlaintextFormField(formData)) {
+    return jsonError('本服务绝不接收明文口令，请仅传输双哈希凭证', 400, 'plaintext_kouling_rejected');
   }
 
   const expireKey = String(formData.get('expireKey') ?? '') || '2h';
@@ -631,8 +659,9 @@ async function handleExtend(
     return jsonError('阅后即焚消息不支持延长有效期', 400);
   }
 
-  const data = await readJsonObject(request);
-  if (!data) return jsonError('请求格式错误', 400);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.error;
+  const data = parsed.data;
   const expireKey = typeof data.expireKey === 'string' ? data.expireKey : '';
   const tiers = msg.kind === 'file' || msg.kind === 'p2p_file' ? FILE_EXPIRE_TIERS : TEXT_EXPIRE_TIERS;
   const seconds = tierSeconds(tiers, expireKey);
@@ -663,8 +692,9 @@ async function handleP2PBind(
     return jsonError('消息不存在或已过期', 404);
   }
 
-  const data = await readJsonObject(request);
-  if (!data) return jsonError('请求格式错误', 400);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.error;
+  const data = parsed.data;
   const peerId = cleanPeerId(data.peerId);
   if (!peerId || !isStrictPeerId(peerId)) {
     return jsonError('peerId 格式不正确', 400);
@@ -693,8 +723,22 @@ async function handleBurnOpen(
     return jsonError('该消息已被拆封焚毁或已过期', 404);
   }
 
-  const data = await readJsonObject(request).catch(() => null);
-  const burnedBy = cleanTag(data?.senderTag);
+  let burnedBy = cleanTag(undefined);
+  const rawBody = await request.text().catch(() => '');
+  if (rawBody.trim()) {
+    try {
+      const parsed = JSON.parse(rawBody) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (hasPlaintextField(obj)) {
+          return jsonError('本服务绝不接收明文口令，请仅传输双哈希凭证', 400, 'plaintext_kouling_rejected');
+        }
+        burnedBy = cleanTag(obj.senderTag);
+      }
+    } catch {
+      // 忽略空或非 JSON 请求体，沿用默认标签
+    }
+  }
   const now = nowUnixSec();
 
   const opened = await atomicBurnOpen(env.DB, holeId, msgId, now);
@@ -779,9 +823,9 @@ async function routeApi(request: Request, env: Env): Promise<Response> {
     return handleWsTicket(request, env);
   }
 
-  function safeDecode(raw: string): string | null {
+  function safeDecodeHoleId(raw: string): string | null {
     try {
-      return decodeURIComponent(raw);
+      return normalizeHash64(decodeURIComponent(raw));
     } catch {
       return null;
     }
@@ -789,7 +833,7 @@ async function routeApi(request: Request, env: Env): Promise<Response> {
 
   let m = pathname.match(/^\/api\/holes\/([^/]+)\/messages$/);
   if (m) {
-    const holeId = safeDecode(m[1]);
+    const holeId = safeDecodeHoleId(m[1]);
     if (!holeId) return jsonError('无效的树洞ID', 400);
     if (method === 'GET') return handleListMessages(request, env, holeId);
     if (method === 'POST') return handleCreateMessage(request, env, holeId);
@@ -797,35 +841,35 @@ async function routeApi(request: Request, env: Env): Promise<Response> {
 
   m = pathname.match(/^\/api\/holes\/([^/]+)\/files$/);
   if (m && method === 'POST') {
-    const holeId = safeDecode(m[1]);
+    const holeId = safeDecodeHoleId(m[1]);
     if (!holeId) return jsonError('无效的树洞ID', 400);
     return handleUploadFile(request, env, holeId);
   }
 
   m = pathname.match(/^\/api\/holes\/([^/]+)\/files\/([^/]+)$/);
   if (m && (method === 'GET' || method === 'HEAD')) {
-    const holeId = safeDecode(m[1]);
+    const holeId = safeDecodeHoleId(m[1]);
     if (!holeId) return jsonError('无效的树洞ID', 400);
     return handleDownloadFile(request, env, holeId, m[2]);
   }
 
   m = pathname.match(/^\/api\/holes\/([^/]+)\/messages\/([^/]+)\/extend$/);
   if (m && method === 'POST') {
-    const holeId = safeDecode(m[1]);
+    const holeId = safeDecodeHoleId(m[1]);
     if (!holeId) return jsonError('无效的树洞ID', 400);
     return handleExtend(request, env, holeId, m[2]);
   }
 
   m = pathname.match(/^\/api\/holes\/([^/]+)\/messages\/([^/]+)\/p2p-bind$/);
   if (m && method === 'POST') {
-    const holeId = safeDecode(m[1]);
+    const holeId = safeDecodeHoleId(m[1]);
     if (!holeId) return jsonError('无效的树洞ID', 400);
     return handleP2PBind(request, env, holeId, m[2]);
   }
 
   m = pathname.match(/^\/api\/holes\/([^/]+)\/messages\/([^/]+)\/burn-open$/);
   if (m && method === 'POST') {
-    const holeId = safeDecode(m[1]);
+    const holeId = safeDecodeHoleId(m[1]);
     if (!holeId) return jsonError('无效的树洞ID', 400);
     return handleBurnOpen(request, env, holeId, m[2]);
   }

@@ -1,5 +1,4 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
-import { burnSound } from './burnAudio';
 import { renderSmoothStroke, type RawInkPoint, type RawInkStroke } from './inkCodec';
 
 export interface InkPadHandle {
@@ -12,7 +11,6 @@ export interface InkPadHandle {
 
 interface InkPadCanvasProps {
   inkColor: string;
-  soundEnabled: boolean;
   disabled?: boolean;
   baseWidth?: number;
   className?: string;
@@ -38,7 +36,6 @@ function toRenderPoints(points: RawInkPoint[]) {
 const InkPadCanvas = forwardRef<InkPadHandle, InkPadCanvasProps>(function InkPadCanvas(
   {
     inkColor,
-    soundEnabled,
     disabled = false,
     baseWidth = 3.2,
     className = '',
@@ -184,7 +181,6 @@ const InkPadCanvas = forwardRef<InkPadHandle, InkPadCanvasProps>(function InkPad
     const pt = getLocalPoint(e);
     activeStrokeRef.current = { points: [pt], baseWidth };
     onStrokeStart?.();
-    burnSound.playScratch(soundEnabled);
     redrawActive();
   };
 
@@ -198,7 +194,6 @@ const InkPadCanvas = forwardRef<InkPadHandle, InkPadCanvasProps>(function InkPad
     if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.8) return;
 
     pts.push(pt);
-    burnSound.playScratch(soundEnabled);
     redrawActive();
   };
 

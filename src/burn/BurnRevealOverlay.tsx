@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { burnSound, type BurnSkin } from './burnAudio';
+import { type BurnSkin } from './burnAudio';
 import { parseInkPayload, renderDecodedInk } from './inkCodec';
 import InkDissolveCanvas, { prefersReducedMotion } from './InkDissolveCanvas';
 
@@ -159,7 +159,6 @@ export default function BurnRevealOverlay({
         const budget = Math.max(1, Math.round(progress * totalPts));
         ctx.clearRect(0, 0, width, height);
         renderDecodedInk(ctx, decodedInk, width, height, inkColor, pad, budget);
-        burnSound.playScratch(soundEnabled);
 
         if (progress < 1) {
           revealRafRef.current = requestAnimationFrame(frame);
@@ -183,7 +182,6 @@ export default function BurnRevealOverlay({
       const step = () => {
         idx += 1;
         setDisplayedLen(idx);
-        burnSound.playScratch(soundEnabled);
 
         if (idx < totalChars) {
           const ch = chars[idx - 1];

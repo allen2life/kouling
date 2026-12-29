@@ -1,10 +1,8 @@
 /**
- * 纯 Web Audio API 实时合成纸笔摩擦声与吸墨消散共鸣声（零外部音频素材）
+ * 纯 Web Audio API 实时合成吸墨消散共鸣声（零外部音频素材）
  */
 class BurnSoundController {
   private ctx: AudioContext | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
-  private lastScratchAt = 0;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -18,47 +16,7 @@ class BurnSoundController {
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
-    if (!this.noiseBuffer) {
-      const len = this.ctx.sampleRate;
-      this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const data = this.noiseBuffer.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-    }
     return this.ctx;
-  }
-
-  playScratch(enabled: boolean): void {
-    if (!enabled) return;
-    const now = performance.now();
-    if (now - this.lastScratchAt < 65) return;
-    this.lastScratchAt = now;
-    try {
-      const ctx = this.ensureContext();
-      if (!ctx || !this.noiseBuffer) return;
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(2200 + Math.random() * 800, ctx.currentTime);
-      filter.Q.setValueAtTime(3.4, ctx.currentTime);
-
-      const gain = ctx.createGain();
-      const t = ctx.currentTime;
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.04, t + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
-
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-      src.start(t);
-      src.stop(t + 0.065);
-    } catch {
-      // 浏览器自动播放策略拦截时静默降级
-    }
   }
 
   playAbsorb(enabled: boolean): void {

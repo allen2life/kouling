@@ -7,7 +7,7 @@ import BurnRevealOverlay from '../burn/BurnRevealOverlay';
 import InkDissolveCanvas from '../burn/InkDissolveCanvas';
 import { CODE_LANGS } from '../codeLangs';
 import { useHoleSession } from '../context/HoleSessionContext';
-import { uuidV4 } from '../pwd';
+import { formatShortHash, uuidV4 } from '../pwd';
 import { formatBytes } from '../p2p/protocol';
 import { copyTextToClipboard, fmtNumber, isSupportedServerImage } from '../utils';
 import type { Message } from '../types';
@@ -30,7 +30,7 @@ interface ImageFallbackState {
 export default function Room() {
   const {
     holeId,
-    pwdKnown,
+    roomTokenKnown,
     tag,
     myPeerId,
     config,
@@ -211,13 +211,20 @@ export default function Room() {
     setUnreadCount(0);
   };
 
-  // 二维码与邀请链接（BrowserRouter 路径）
-  const inviteLink = `${location.origin}/?pwd=${encodeURIComponent(pwdKnown || '')}`;
+  // 二维码与分享链接：/hole/<roomHash>#<roomToken>（# 后内容浏览器不会发给服务器，且不含明文口令）
+  const inviteLink = roomTokenKnown
+    ? `${location.origin}/hole/${encodeURIComponent(holeId)}#${roomTokenKnown}`
+    : '';
+  const shortHash = formatShortHash(holeId);
+
+  useEffect(() => {
+    setQrDataUrl('');
+  }, [inviteLink]);
 
   const openQr = async () => {
     setQrOpen(true);
     setQrCopied(false);
-    if (!qrDataUrl && pwdKnown) {
+    if (!qrDataUrl && inviteLink) {
       try {
         setQrDataUrl(await QRCode.toDataURL(inviteLink, { width: 220, margin: 2 }));
       } catch {
@@ -227,7 +234,7 @@ export default function Room() {
   };
 
   const copyInviteFromQr = async () => {
-    if (!pwdKnown) return;
+    if (!inviteLink) return;
     const ok = await copyTextToClipboard(inviteLink);
     if (!ok) {
       showError('复制邀请链接失败');
@@ -470,16 +477,21 @@ export default function Room() {
             <Link to="/" className="flex items-center shrink-0" title="返回首页">
               <img src="/logo.png" alt="口令树洞" className="h-8 w-8" />
             </Link>
-            <div className="flex items-center gap-1 min-w-0">
-              <span className="font-mono font-semibold text-gray-800 text-sm sm:text-base truncate">
-                {pwdKnown || holeId.slice(0, 8)}
-              </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="min-w-0 leading-tight">
+                <div className="font-semibold text-gray-800 text-sm sm:text-base truncate">
+                  私密树洞 · <span className="font-mono text-primary">{shortHash}</span>
+                </div>
+                <div className="text-[10px] sm:text-[11px] text-gray-500 truncate">
+                  群聊号 · 非个人口令
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => void openQr()}
-                disabled={!pwdKnown}
+                disabled={!roomTokenKnown}
                 className="p-1.5 text-gray-500 hover:text-primary hover:bg-gray-100 rounded-lg disabled:opacity-40 transition-colors shrink-0"
-                title="查看树洞二维码并复制邀请链接"
+                title="查看树洞分享二维码（不含明文口令）"
                 aria-label="查看二维码"
               >
                 <QrCodeIcon />
@@ -1012,10 +1024,13 @@ export default function Room() {
                 </div>
               )}
               <div className="mt-3 text-sm font-medium text-gray-800">
-                口令：<span className="font-mono">{pwdKnown}</span>
+                私密树洞 · <span className="font-mono text-primary">{shortHash}</span>
               </div>
-              <div className={`mt-1 text-xs font-medium ${qrCopied ? 'text-green-600' : 'text-gray-500'}`}>
-                {qrCopied ? '已复制邀请链接 ✓' : '点击二维码复制邀请链接，或扫码进入树洞'}
+              <p className="mt-1 text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2 py-1 text-center leading-relaxed">
+                群聊号 · 非龙族个人同步口令；分享链接不含明文口令，仅含哈希凭证。
+              </p>
+              <div className={`mt-1.5 text-xs font-medium ${qrCopied ? 'text-green-600' : 'text-gray-500'}`}>
+                {qrCopied ? '已复制分享链接 ✓' : '点击二维码复制分享链接，或扫码进入树洞'}
               </div>
             </button>
             <button

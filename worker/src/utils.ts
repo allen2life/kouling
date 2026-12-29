@@ -8,12 +8,47 @@ import {
 } from './config';
 import type { Env, RuntimeConfig } from './types';
 
-const PWD_PATTERN = /^[\u4e00-\u9fa5A-Za-z0-9_]{0,6}\.[\u4e00-\u9fa5A-Za-z0-9_]{0,6}\.[\u4e00-\u9fa5A-Za-z0-9_]{0,6}$/;
+const HASH64_PATTERN = /^[0-9a-fA-F]{64}$/;
 const PEER_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const UUID_V4_LIKE_LEN = 36;
+const FORBIDDEN_PLAINTEXT_FIELDS = ['pwd', 'kouling', 'passphrase'] as const;
 
-export function isValidPwd(pwd: string): boolean {
-  return pwd !== '..' && PWD_PATTERN.test(pwd);
+export function isValidHash64(value: unknown): value is string {
+  return typeof value === 'string' && HASH64_PATTERN.test(value);
+}
+
+export function normalizeHash64(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (a.length !== b.length) return false;
+  const al = a.toLowerCase();
+  const bl = b.toLowerCase();
+  let diff = 0;
+  for (let i = 0; i < al.length; i++) {
+    diff |= al.charCodeAt(i) ^ bl.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function hasPlaintextField(obj: Record<string, unknown>): boolean {
+  for (const key of FORBIDDEN_PLAINTEXT_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasPlaintextFormField(form: FormData): boolean {
+  for (const key of FORBIDDEN_PLAINTEXT_FIELDS) {
+    if (form.has(key)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function cleanPeerId(raw: unknown): string {
@@ -110,6 +145,7 @@ export function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-export function jsonError(message: string, status = 400): Response {
-  return jsonResponse({ error: message }, status);
+export function jsonError(message: string, status = 400, errCode?: string): Response {
+  const payload = errCode ? { error: message, err_code: errCode } : { error: message };
+  return jsonResponse(payload, status);
 }

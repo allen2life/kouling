@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Link, Outlet, useParams } from 'react-router-dom';
+import { Link, Outlet, useLocation, useParams } from 'react-router-dom';
 import {
   ApiError,
   burnOpenMessage,
@@ -22,14 +22,19 @@ import { DEFAULT_CONFIG } from '../config';
 import {
   MY_PEER_ID,
   addSentFileId,
-  cacheToken,
+  getCachedRoomToken,
   getCachedToken,
   getOrCreateTag,
-  getPwdForHole,
   getSentFileIds,
-  savePwdForHole,
+  saveRoomToken,
 } from '../identity';
-import { isValidPwd } from '../pwd';
+import {
+  deriveRoomCredentials,
+  formatShortHash,
+  isValidHash64,
+  isValidParts,
+  normalizeHash64,
+} from '../pwd';
 import { P2PManager } from '../p2p/P2PManager';
 import { ChatSocket } from '../ws';
 import type {
@@ -58,7 +63,7 @@ export function sortUniqueMessages(list: Message[]): Message[] {
 
 export interface HoleSessionValue {
   holeId: string;
-  pwdKnown: string;
+  roomTokenKnown: string;
   tag: string;
   myPeerId: string;
   config: Config;
@@ -110,10 +115,27 @@ export function useHoleSession(): HoleSessionValue {
 }
 
 export function HoleSessionLayout({ children }: { children?: ReactNode }) {
-  const { holeId = '' } = useParams<{ holeId: string }>();
+  const { holeId: rawHoleId = '' } = useParams<{ holeId: string }>();
+  const holeId = normalizeHash64(rawHoleId);
+  const location = useLocation();
+  const [windowHash, setWindowHash] = useState(() =>
+    typeof window !== 'undefined' ? window.location.hash : '',
+  );
+
+  useEffect(() => {
+    setWindowHash(location.hash || (typeof window !== 'undefined' ? window.location.hash : ''));
+  }, [location.hash, location.pathname]);
+
+  useEffect(() => {
+    const onHashChange = () => setWindowHash(window.location.hash);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const [authState, setAuthState] = useState<'loading' | 'need-pwd' | 'ready'>('loading');
-  const [pwdKnown, setPwdKnown] = useState<string>(getPwdForHole(holeId) || '');
+  const [roomTokenKnown, setRoomTokenKnown] = useState<string>(
+    () => (isValidHash64(holeId) ? getCachedRoomToken(holeId) || '' : ''),
+  );
   const [pwdInput, setPwdInput] = useState<[string, string, string]>(['', '', '']);
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -179,26 +201,28 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
     setMessages((prev) => sortUniqueMessages([...prev, ...incoming]));
   }, []);
 
-  const tryAuthWithPwd = useCallback(
-    async (pwd: string): Promise<boolean> => {
-      const res = await enterHole(pwd);
-      if (res.holeId !== holeId) {
-        setAuthError('口令不匹配该空间，请返回首页重输');
+  const tryAuthWithParts = useCallback(
+    async (parts: [string, string, string]): Promise<boolean> => {
+      const derived = deriveRoomCredentials(parts);
+      if (derived.roomHash !== holeId) {
+        setAuthError('口令与当前树洞不匹配，请确认或返回首页进入新树洞');
         return false;
       }
-      savePwdForHole(holeId, pwd);
-      cacheToken(res.holeId, res.token, res.expiresIn);
-      setPwdKnown(pwd);
+      const res = await enterHole(derived.roomHash, derived.roomToken);
+      // 仅在服务端校验通过 (200) 后才写入本机缓存（仅存 roomHash -> roomToken）
+      saveRoomToken(res.holeId, derived.roomToken);
+      setRoomTokenKnown(derived.roomToken);
+      setAuthError('');
       return true;
     },
     [holeId],
   );
 
-  // 初始化鉴权
+  // 初始化鉴权（含 URL #roomToken 变化时重新校验）
   useEffect(() => {
     let cancelled = false;
     setAuthState('loading');
-    setPwdKnown(getPwdForHole(holeId) || '');
+    setAuthError('');
     setMessages([]);
     setHoleStats(null);
     setHasMore(false);
@@ -207,6 +231,15 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
     initialScrollDone.current = false;
     lastMaxMsgIdRef.current = 0;
 
+    if (!isValidHash64(holeId)) {
+      setRoomTokenKnown('');
+      setAuthError('树洞地址无效，请返回首页重新输入口令');
+      setAuthState('need-pwd');
+      return;
+    }
+
+    const rawFrag = windowHash.startsWith('#') ? windowHash.slice(1).trim() : windowHash.trim();
+
     (async () => {
       try {
         const c = await getConfig();
@@ -214,33 +247,79 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
       } catch {
         // 使用默认配置
       }
+
+      // 优先校验 URL 中携带的 #<roomToken>
+      if (rawFrag) {
+        if (!isValidHash64(rawFrag)) {
+          // URL 带错误 #token：不覆盖/不清空本机原本有效的旧凭证，只清空当前运行态并提示
+          if (!cancelled) {
+            setRoomTokenKnown('');
+            setAuthError('链接中的树洞凭证格式不正确，未覆盖本机已保存的凭证');
+            setAuthState('need-pwd');
+          }
+          return;
+        }
+        const hashToken = normalizeHash64(rawFrag);
+        try {
+          const res = await enterHole(holeId, hashToken);
+          // 仅在服务端校验通过 (200) 后才写入本机缓存
+          saveRoomToken(res.holeId, hashToken);
+          if (!cancelled) {
+            setRoomTokenKnown(hashToken);
+            setAuthState('ready');
+          }
+          return;
+        } catch (err) {
+          if (!cancelled) {
+            setRoomTokenKnown('');
+            setAuthError(
+              err instanceof ApiError && err.status === 401
+                ? '链接中的凭证与该树洞不匹配（未覆盖本机已保存的凭证）'
+                : (err as Error)?.message || '凭证校验失败',
+            );
+            setAuthState('need-pwd');
+          }
+          return;
+        }
+      }
+
       if (getCachedToken(holeId)) {
         try {
           await getMessages(holeId, undefined, 1);
-          if (!cancelled) setAuthState('ready');
+          if (!cancelled) {
+            setRoomTokenKnown(getCachedRoomToken(holeId) || '');
+            setAuthState('ready');
+          }
           return;
         } catch {
-          // token 失效
+          // session token 失效，尝试用本机已缓存的 roomToken 刷新
         }
       }
-      const savedPwd = getPwdForHole(holeId);
-      if (savedPwd) {
+
+      const cachedRoomToken = getCachedRoomToken(holeId);
+      if (cachedRoomToken) {
         try {
-          if (await tryAuthWithPwd(savedPwd)) {
-            if (!cancelled) setAuthState('ready');
-            return;
+          await enterHole(holeId, cachedRoomToken);
+          if (!cancelled) {
+            setRoomTokenKnown(cachedRoomToken);
+            setAuthState('ready');
           }
+          return;
         } catch {
-          // 手输口令
+          // 凭证失效，回退手输口令
         }
       }
-      if (!cancelled) setAuthState('need-pwd');
+
+      if (!cancelled) {
+        setRoomTokenKnown('');
+        setAuthState('need-pwd');
+      }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [holeId, tryAuthWithPwd]);
+  }, [holeId, windowHash]);
 
   const syncLatest = useCallback(async () => {
     try {
@@ -283,10 +362,10 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
         }, 30);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
-          const p = getPwdForHole(holeId);
-          if (p) {
+          const cachedRoomToken = getCachedRoomToken(holeId);
+          if (cachedRoomToken) {
             try {
-              await tryAuthWithPwd(p);
+              await enterHole(holeId, cachedRoomToken);
               const res = await getMessages(holeId, undefined, 30);
               if (!disposed) {
                 mergeMessages(res.messages);
@@ -295,7 +374,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
               }
               return;
             } catch (e2) {
-              showError((e2 as Error)?.message || '登录过期且重新进入失败');
+              showError((e2 as Error)?.message || '凭证已失效，请重新输入口令');
               setAuthState('need-pwd');
               return;
             }
@@ -471,7 +550,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
       const curDebug = w.__whDebug as { p2p?: P2PManager } | undefined;
       if (curDebug?.p2p === p2p) delete w.__whDebug;
     };
-  }, [authState, holeId, tag, mergeMessages, showError, syncLatest, tryAuthWithPwd]);
+  }, [authState, holeId, tag, mergeMessages, showError, syncLatest]);
 
   const loadEarlier = useCallback(async () => {
     if (loadingMore || !messagesRef.current.length) return;
@@ -568,16 +647,14 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
 
   if (authState === 'loading' || authState === 'need-pwd') {
     const submitManualPwd = async () => {
-      const p = pwdInput.join('.');
-      if (p === '..') return;
-      if (!isValidPwd(p)) {
-        setAuthError('口令格式不正确');
+      if (!isValidParts(pwdInput)) {
+        setAuthError('请填写 3 段口令，每段 1~8 个字符且不含半角点号 .');
         return;
       }
       setAuthBusy(true);
       setAuthError('');
       try {
-        const ok = await tryAuthWithPwd(p);
+        const ok = await tryAuthWithParts(pwdInput);
         if (ok) setAuthState('ready');
       } catch (err) {
         setAuthError((err as Error)?.message || '口令验证失败');
@@ -585,9 +662,6 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
         setAuthBusy(false);
       }
     };
-
-    const previewPwd = pwdInput.join('.');
-    const hasPart = Boolean(pwdInput[0] || pwdInput[1] || pwdInput[2]);
 
     return (
       <div className="min-h-screen bg-gray-100 flex flex-col">
@@ -610,10 +684,11 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
             className="relative bg-cover bg-center rounded-lg shadow-xl w-full max-w-[900px] min-h-[480px] flex items-center justify-center p-4 overflow-hidden"
             style={{ backgroundImage: 'url(/background.jpg)' }}
           >
-            <div className="bg-white/92 backdrop-blur-sm p-6 rounded-lg shadow-lg w-full max-w-[360px]">
-              <h1 className="text-base font-bold text-gray-800 mb-1">
-                进入树洞 <span className="font-mono text-primary text-sm">{holeId.slice(0, 8)}…</span>
+            <div className="bg-white/92 backdrop-blur-sm p-6 rounded-lg shadow-lg w-full max-w-[380px]">
+              <h1 className="text-base font-bold text-gray-800 mb-0.5">
+                私密树洞 · <span className="font-mono text-primary text-sm">{formatShortHash(holeId)}</span>
               </h1>
+              <p className="text-xxs text-gray-500">群聊号 · 非龙族个人同步口令</p>
               {authState === 'loading' ? (
                 <p className="mt-4 text-sm text-gray-500">正在验证树洞凭证…</p>
               ) : (
@@ -622,10 +697,10 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                     e.preventDefault();
                     void submitManualPwd();
                   }}
-                  className="mt-3 space-y-4"
+                  className="mt-3 space-y-3.5"
                 >
                   <p className="text-xs text-gray-600 leading-relaxed">
-                    为保护树洞隐私，凭链接直接访问需验证对应的三段口令：
+                    为保护树洞隐私，凭链接直接访问需验证对应的三段私密树洞口令（明文不会离开浏览器）：
                   </p>
                   <PasswordBoxes
                     variant="classic"
@@ -637,8 +712,8 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                     onSubmit={() => void submitManualPwd()}
                     autoFocus
                   />
-                  <p className="text-center text-xxs text-gray-500">
-                    X,Y,Z分别由0~6个英文、数字、下划线或中文字符组成
+                  <p className="text-center text-xxs text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2 py-1 leading-relaxed">
+                    这是私密树洞口令（类似群聊号），不是龙族个人同步口令，请勿混用。
                   </p>
                   {authError && (
                     <p className="text-red-500 text-xs text-center" role="alert">
@@ -651,7 +726,6 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                     className="w-full py-2 px-4 bg-primary text-white rounded hover:bg-opacity-90 disabled:opacity-60 text-sm font-medium transition-colors"
                   >
                     {authBusy ? '验证中…' : '验证并进入'}
-                    {hasPart && <span className="ml-2 text-xs text-gray-100 font-mono">{previewPwd}</span>}
                   </button>
                 </form>
               )}
@@ -668,7 +742,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
     <HoleSessionContext.Provider
       value={{
         holeId,
-        pwdKnown,
+        roomTokenKnown,
         tag,
         myPeerId: MY_PEER_ID,
         config,

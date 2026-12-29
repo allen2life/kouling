@@ -1,32 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { enterHole } from '../api';
-import { isValidPwd, randomPwd, splitPwd } from '../pwd';
-import { savePwdForHole } from '../identity';
+import { deriveRoomCredentials, isValidParts, randomPwdParts } from '../pwd';
+import { saveRoomToken } from '../identity';
 import PasswordBoxes from '../components/PasswordBoxes';
 import Footer from '../components/Footer';
 
 export default function Home() {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const [parts, setParts] = useState<[string, string, string]>(['', '', '']);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [highlight, setHighlight] = useState(false);
-  const autoEnteredRef = useRef(false);
 
   const doEnter = useCallback(
-    async (pwd: string) => {
-      if (pwd === '..') return;
-      if (!isValidPwd(pwd)) {
-        setError('口令格式不正确');
+    async (inputParts: [string, string, string]) => {
+      if (!isValidParts(inputParts)) {
+        setError('请填写 3 段口令，每段 1~8 个字符且不含半角点号 .');
         return;
       }
       setBusy(true);
       setError('');
       try {
-        const res = await enterHole(pwd);
-        savePwdForHole(res.holeId, pwd);
+        const { roomHash, roomToken } = deriveRoomCredentials(inputParts);
+        const res = await enterHole(roomHash, roomToken);
+        // 仅在服务端校验通过 (200) 后才缓存 roomHash -> roomToken（不存明文）
+        saveRoomToken(res.holeId, roomToken);
         navigate(`/hole/${encodeURIComponent(res.holeId)}`);
       } catch (err) {
         setError((err as Error)?.message || '信息树没有响应！');
@@ -37,28 +36,13 @@ export default function Home() {
     [navigate],
   );
 
-  // 支持 /?pwd=abc.def.123 扫码一键直达
-  useEffect(() => {
-    const qp = searchParams.get('pwd');
-    if (qp && !autoEnteredRef.current) {
-      autoEnteredRef.current = true;
-      setParts(splitPwd(qp));
-      setSearchParams({}, { replace: true });
-      void doEnter(qp);
-    }
-  }, [searchParams, setSearchParams, doEnter]);
-
-  const pwd = parts.join('.');
-  const hasAnyPart = Boolean(parts[0] || parts[1] || parts[2]);
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void doEnter(pwd);
+    void doEnter(parts);
   };
 
   const handleRandom = () => {
-    const rp = randomPwd();
-    setParts(splitPwd(rp));
+    setParts(randomPwdParts());
     setError('');
     setHighlight(true);
     window.setTimeout(() => setHighlight(false), 900);
@@ -74,10 +58,10 @@ export default function Home() {
             <span className="text-base font-bold text-primary leading-tight">
               口令树洞
               <br />
-              <span className="text-xs font-semibold">kouling.xyz</span>
+              <span className="text-xs font-semibold">kouling.loongclan.xyz</span>
             </span>
           </div>
-          <div className="text-sm sm:text-base text-gray-700">一个口令，传送信息</div>
+          <div className="text-sm sm:text-base text-gray-700">私密树洞口令 · 群聊号</div>
         </div>
       </header>
 
@@ -113,20 +97,20 @@ export default function Home() {
 
           {/* 右下角毛玻璃口令输入区 */}
           <div className="absolute bottom-4 sm:bottom-[46px] left-3 right-3 sm:left-auto sm:right-4 flex justify-center sm:justify-end">
-            <div className="bg-white/90 backdrop-blur-sm p-4 rounded-lg shadow-lg w-full max-w-[332px]">
-              <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div className="bg-white/92 backdrop-blur-sm p-4 rounded-lg shadow-lg w-full max-w-[360px]">
+              <form onSubmit={handleSubmit} className="space-y-3">
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label htmlFor="inputX" className="text-sm font-medium text-gray-700 flex items-center gap-1">
-                      <span className="text-2xl leading-none" aria-hidden="true">
+                      <span className="text-xl leading-none" aria-hidden="true">
                         🔑
                       </span>
-                      <span>请输入口令：</span>
+                      <span>输入私密树洞口令：</span>
                     </label>
                     <button
                       type="button"
                       onClick={handleRandom}
-                      title="随机生成一组三段口令"
+                      title="随机生成一组三段树洞口令"
                       className="text-xs px-2 py-1 rounded bg-gray-100/90 hover:bg-gray-200 text-gray-600 hover:text-gray-800 transition-colors"
                     >
                       🎲 随机
@@ -141,16 +125,19 @@ export default function Home() {
                       setHighlight(false);
                       setError('');
                     }}
-                    onSubmit={() => void doEnter(parts.join('.'))}
+                    onSubmit={() => void doEnter(parts)}
                     highlight={highlight}
                     autoFocus
                   />
 
-                  <p className="text-center text-xxs text-gray-500 mt-1.5">
-                    X,Y,Z分别由0~6个英文、数字、下划线或中文字符组成
+                  <p className="text-center text-xxs text-gray-600 mt-2 leading-relaxed">
+                    每段 1~8 个字符（不含半角点号 .），输入错误会直接进入一个新的空树洞。
+                  </p>
+                  <p className="text-center text-xxs text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2 py-1 mt-1.5 leading-relaxed">
+                    这是私密树洞口令（类似群聊号，供多人共用进入同一临时房间），不是龙族个人同步口令，请勿混用。
                   </p>
                   {error && (
-                    <p className="text-red-500 text-xs mt-1 text-center" role="alert">
+                    <p className="text-red-500 text-xs mt-1.5 text-center" role="alert">
                       {error}
                     </p>
                   )}
@@ -163,10 +150,7 @@ export default function Home() {
                 >
                   <span className="flex items-center justify-center gap-1.5">
                     <SignalIcon />
-                    <span>{busy ? '发送中...' : '发送'}</span>
-                    {hasAnyPart && (
-                      <span className="text-gray-100 text-xs px-2 font-mono truncate max-w-[160px]">{pwd}</span>
-                    )}
+                    <span>{busy ? '验证中...' : '进入树洞'}</span>
                   </span>
                 </button>
               </form>

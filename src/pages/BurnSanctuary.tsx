@@ -13,6 +13,7 @@ import InkDissolveCanvas from '../burn/InkDissolveCanvas';
 import InkPadCanvas, { type InkPadHandle } from '../burn/InkPadCanvas';
 import Modal from '../components/Modal';
 import { useHoleSession } from '../context/HoleSessionContext';
+import { formatShortHash } from '../pwd';
 import type { Message } from '../types';
 
 const AUTO_SEND_MS = 2800;
@@ -20,7 +21,6 @@ const AUTO_SEND_MS = 2800;
 export default function BurnSanctuary() {
   const {
     holeId,
-    pwdKnown,
     myPeerId,
     config,
     messages,
@@ -274,9 +274,12 @@ export default function BurnSanctuary() {
           >
             ← 返回树洞
           </Link>
-          <span className="font-mono opacity-65 truncate hidden sm:inline">
-            {pwdKnown || holeId.slice(0, 8)}
-          </span>
+          <div className="min-w-0 hidden sm:flex flex-col leading-tight opacity-75">
+            <span className="truncate">
+              私密树洞 · <span className="font-mono">{formatShortHash(holeId)}</span>
+            </span>
+            <span className="text-[10px] opacity-80 truncate">群聊号 · 非个人口令</span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -416,7 +419,6 @@ export default function BurnSanctuary() {
               <InkPadCanvas
                 ref={inkPadRef}
                 inkColor={inkColor}
-                soundEnabled={soundEnabled}
                 disabled={sending || queueOpen || Boolean(confirmSelfOpen)}
                 onStrokeStart={clearAutoTimer}
                 onStrokesChange={(count) => {
