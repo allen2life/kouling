@@ -1,25 +1,27 @@
 import { randomHex } from './utils';
 import type { HoleRow, HoleStats, MessageDTO, MessageKind, MessageRow, Stats } from './types';
 
-export function rowToDto(row: MessageRow): MessageDTO {
-  let meta: Record<string, unknown> = {};
-  if (row.meta) {
-    try {
-      const parsed = JSON.parse(row.meta);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        meta = parsed as Record<string, unknown>;
-      }
-    } catch {
-      meta = {};
+function parseMetaJson(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
     }
+  } catch {
+    // ignore malformed meta
   }
+  return {};
+}
+
+export function rowToDto(row: MessageRow): MessageDTO {
   return {
     id: Number(row.id),
     holeId: row.hole_id,
     kind: row.kind,
     // 阅后即焚消息在列表与广播中严禁泄露正文
     content: row.kind === 'burn' ? '' : row.content,
-    meta,
+    meta: parseMetaJson(row.meta),
     senderTag: row.sender_tag,
     peerId: row.peer_id,
     createdAt: Number(row.created_at),
@@ -239,6 +241,7 @@ export async function bindP2PPeer(
 export interface BurnOpenedRow {
   id: number;
   content: string;
+  meta: string;
   sender_tag: string;
   peer_id: string;
   created_at: number;
@@ -254,13 +257,15 @@ export async function atomicBurnOpen(
     .prepare(
       `DELETE FROM messages
        WHERE id = ? AND hole_id = ? AND kind = 'burn' AND (expire_at = 0 OR expire_at > ?)
-       RETURNING id, content, sender_tag, peer_id, created_at`,
+       RETURNING id, content, meta, sender_tag, peer_id, created_at`,
     )
     .bind(msgId, holeId, now)
     .first<BurnOpenedRow>();
 
   return row ?? null;
 }
+
+export { parseMetaJson };
 
 export async function getHoleFileBytes(
   db: D1Database,

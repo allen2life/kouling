@@ -5,6 +5,9 @@ import {
   CODE_LANGS,
   FILE_EXPIRE_TIERS,
   MAX_BURN_BYTES,
+  MAX_BURN_INK_BYTES,
+  MAX_BURN_INK_POINTS,
+  MAX_BURN_INK_STROKES,
   MAX_GIF_FRAMES,
   MAX_UNREAD_BURN_PER_HOLE,
   TEXT_EXPIRE_TIERS,
@@ -25,6 +28,7 @@ import {
   getHoleStats,
   getMessageById,
   listMessages,
+  parseMetaJson,
   rowToDto,
 } from './db';
 import { HoleRoom } from './holeRoom';
@@ -184,6 +188,81 @@ async function handleEnter(request: Request, env: Env): Promise<Response> {
   });
 }
 
+function validateBurnInkPayload(
+  raw: string,
+): { ok: true; strokeCount: number; pointCount: number } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: '手写笔迹数据格式错误' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: '手写笔迹数据格式错误' };
+  }
+  const obj = parsed as { v?: unknown; ar?: unknown; s?: unknown };
+  if (obj.v !== 1) {
+    return { ok: false, error: '不支持的手写笔迹版本' };
+  }
+  if (typeof obj.ar !== 'number' || !Number.isFinite(obj.ar) || obj.ar < 0.05 || obj.ar > 20) {
+    return { ok: false, error: '手写画布比例不合法' };
+  }
+  if (!Array.isArray(obj.s) || obj.s.length === 0) {
+    return { ok: false, error: '手写内容不能为空' };
+  }
+  if (obj.s.length > MAX_BURN_INK_STROKES) {
+    return { ok: false, error: `手写笔画数超过上限（最多 ${MAX_BURN_INK_STROKES} 笔）` };
+  }
+
+  let totalPoints = 0;
+  for (const stroke of obj.s) {
+    if (!Array.isArray(stroke) || stroke.length !== 2) {
+      return { ok: false, error: '手写笔画结构不合法' };
+    }
+    const [baseWidth, pts] = stroke as [unknown, unknown];
+    if (typeof baseWidth !== 'number' || !Number.isFinite(baseWidth) || baseWidth <= 0 || baseWidth > 60) {
+      return { ok: false, error: '手写笔宽不合法' };
+    }
+    if (!Array.isArray(pts) || pts.length < 4 || pts.length % 4 !== 0) {
+      return { ok: false, error: '手写轨迹数据不合法' };
+    }
+    const pointCount = pts.length / 4;
+    totalPoints += pointCount;
+    if (totalPoints > MAX_BURN_INK_POINTS) {
+      return { ok: false, error: `手写点数超过上限（最多 ${MAX_BURN_INK_POINTS} 点）` };
+    }
+
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < pts.length; i += 4) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const p = pts[i + 2];
+      const dt = pts[i + 3];
+      if (
+        typeof a !== 'number' || !Number.isInteger(a) ||
+        typeof b !== 'number' || !Number.isInteger(b) ||
+        typeof p !== 'number' || !Number.isInteger(p) || p < 0 || p > 100 ||
+        typeof dt !== 'number' || !Number.isInteger(dt) || dt < 0 || dt > 60000
+      ) {
+        return { ok: false, error: '手写坐标点不合法' };
+      }
+      if (i === 0) {
+        x = a;
+        y = b;
+      } else {
+        x += a;
+        y += b;
+      }
+      if (x < -50 || x > 1050 || y < -50 || y > 1050) {
+        return { ok: false, error: '手写坐标超出范围' };
+      }
+    }
+  }
+
+  return { ok: true, strokeCount: obj.s.length, pointCount: totalPoints };
+}
+
 function handleConfig(env: Env): Response {
   const cfg = getRuntimeConfig(env);
   return jsonResponse({
@@ -193,6 +272,9 @@ function handleConfig(env: Env): Response {
     memoryReceiveLimit: cfg.memoryReceiveLimit,
     maxTextLen: cfg.maxTextLen,
     maxBurnBytes: MAX_BURN_BYTES,
+    maxBurnInkBytes: MAX_BURN_INK_BYTES,
+    maxBurnInkStrokes: MAX_BURN_INK_STROKES,
+    maxBurnInkPoints: MAX_BURN_INK_POINTS,
     maxUnreadBurn: MAX_UNREAD_BURN_PER_HOLE,
     textExpireTiers: TEXT_EXPIRE_TIERS,
     fileExpireTiers: FILE_EXPIRE_TIERS,
@@ -300,7 +382,13 @@ async function handleCreateMessage(
     const sec = tierSeconds(BURN_EXPIRE_TIERS, burnKey);
     if (sec === null) return jsonError('不支持的阅后即焚有效期档位', 400);
     if (!content.trim()) return jsonError('阅后即焚内容不能为空', 400);
-    if (getUtf8ByteLength(content) > MAX_BURN_BYTES) {
+    const isInk = rawMeta.format === 'ink';
+    const byteLen = getUtf8ByteLength(content);
+    if (isInk) {
+      if (byteLen > MAX_BURN_INK_BYTES) {
+        return jsonError(`手写密信超过大小上限（${formatMB(MAX_BURN_INK_BYTES)}MB）`, 400);
+      }
+    } else if (byteLen > MAX_BURN_BYTES) {
       return jsonError(`阅后即焚消息超过长度上限（${Math.floor(MAX_BURN_BYTES / 1024)}KB）`, 400);
     }
     const unreadBurnCount = await countUnreadBurnMessages(env.DB, holeId, now);
@@ -311,7 +399,18 @@ async function handleCreateMessage(
       );
     }
     expireAt = sec === 0 ? 0 : now + sec;
-    meta = { charCount: countChars(content), neverExpire: expireAt === 0 };
+    if (isInk) {
+      const checked = validateBurnInkPayload(content);
+      if (!checked.ok) return jsonError(checked.error, 400);
+      meta = {
+        format: 'ink',
+        strokeCount: checked.strokeCount,
+        pointCount: checked.pointCount,
+        neverExpire: expireAt === 0,
+      };
+    } else {
+      meta = { charCount: countChars(content), neverExpire: expireAt === 0 };
+    }
   } else {
     return jsonError('不支持的消息类型', 400);
   }
@@ -613,6 +712,7 @@ async function handleBurnOpen(
   return jsonResponse({
     id: Number(opened.id),
     content: opened.content,
+    meta: parseMetaJson(opened.meta),
     senderTag: opened.sender_tag,
     peerId: opened.peer_id,
     createdAt: Number(opened.created_at),

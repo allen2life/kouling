@@ -85,7 +85,11 @@ export interface HoleSessionValue {
   bindPeerHandler: (msgId: number, peerId: string) => Promise<void>;
   markSentFile: (fileId: string) => void;
   openBurnMessage: (msgId: number) => Promise<BurnOpenResponse>;
-  sendBurnMessage: (content: string, expireKey: string) => Promise<Message>;
+  sendBurnMessage: (
+    content: string,
+    expireKey: string,
+    meta?: Record<string, unknown>,
+  ) => Promise<Message>;
   lastBurnNotice: { id: number; senderTag: string; createdAt: number } | null;
   clearLastBurnNotice: () => void;
   scrollRef: React.MutableRefObject<HTMLDivElement | null>;
@@ -519,11 +523,11 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
   }, []);
 
   const sendBurnMessage = useCallback(
-    async (content: string, expireKey: string) => {
+    async (content: string, expireKey: string, meta?: Record<string, unknown>) => {
       const msg = await postMessage(holeId, {
         kind: 'burn',
         content,
-        meta: {},
+        meta: meta ?? {},
         expireKey: expireKey || 'never',
         peerId: MY_PEER_ID,
         senderTag: tag,

@@ -31,7 +31,10 @@ export const DEFAULT_HOLE_QUOTA_BYTES = 100 * 1024 * 1024; // 100MB
 export const DEFAULT_GLOBAL_QUOTA_BYTES = 2 * 1024 * 1024 * 1024; // 2GB
 export const DEFAULT_MEMORY_RECEIVE_LIMIT = 200 * 1024 * 1024; // 200MB
 export const DEFAULT_MAX_TEXT_LEN = 20000;
-export const MAX_BURN_BYTES = 6 * 1024; // 6KB UTF-8
+export const MAX_BURN_BYTES = 6 * 1024; // 6KB UTF-8（纯文字）
+export const MAX_BURN_INK_BYTES = 1 * 1024 * 1024; // 1MB UTF-8（手写笔迹）
+export const MAX_BURN_INK_STROKES = 2000;
+export const MAX_BURN_INK_POINTS = 60000;
 export const MAX_UNREAD_BURN_PER_HOLE = 50;
 export const MAX_GIF_FRAMES = 300;
 

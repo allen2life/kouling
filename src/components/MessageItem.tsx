@@ -81,7 +81,9 @@ export default function MessageItem({
   }, []);
 
   if (message.kind === 'burn') {
+    const isInk = message.meta?.format === 'ink';
     const charCount = Number(message.meta?.charCount ?? 0);
+    const strokeCount = Number(message.meta?.strokeCount ?? 0);
     const neverExpire = message.expireAt === 0 || Boolean(message.meta?.neverExpire);
     const isMine = Boolean(message.peerId && message.peerId === myPeerId);
 
@@ -91,7 +93,7 @@ export default function MessageItem({
           <span className="flex items-center gap-2">
             <span aria-hidden="true">💨</span>
             <span>
-              该火漆密信已焚毁
+              该{isInk ? '手写火漆密信' : '火漆密信'}已焚毁
               {message.burnedBy ? `（由 ${message.burnedBy} 拆封）` : ''}
             </span>
           </span>
@@ -105,12 +107,12 @@ export default function MessageItem({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-full bg-rose-700 text-amber-100 flex items-center justify-center shadow-inner shrink-0 text-lg select-none ring-2 ring-rose-900/20">
-              🔥
+              {isInk ? '✍' : '🔥'}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-semibold text-amber-950 text-sm">
-                  {message.senderTag || '匿名信使'} 的火漆密封信
+                  {message.senderTag || '匿名信使'} 的{isInk ? '手写火漆密封信' : '火漆密封信'}
                 </span>
                 {isMine && (
                   <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-900/10 text-amber-900">
@@ -121,7 +123,15 @@ export default function MessageItem({
               <div className="mt-1 flex items-center gap-2 text-xs text-amber-900/70 flex-wrap">
                 <span>@{formatTime(message.createdAt)}</span>
                 <span>·</span>
-                <span>{charCount > 0 ? `约 ${charCount} 字` : '阅后即焚'}</span>
+                <span>
+                  {isInk
+                    ? strokeCount > 0
+                      ? `手写 ${strokeCount} 笔`
+                      : '手写密信'
+                    : charCount > 0
+                      ? `约 ${charCount} 字`
+                      : '阅后即焚'}
+                </span>
                 <span>·</span>
                 <span className="font-medium text-rose-800">
                   {neverExpire ? '未读永存 · 拆封即焚' : formatRemain(message.expireAt, nowSec)}

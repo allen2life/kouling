@@ -570,7 +570,111 @@ test('5. 阅后即焚专项：未读永存、不泄露明文、禁止延期、�
   assert.equal(over.status, 400);
 });
 
-test('6. SPA 深链接刷新回退 (/hole/:holeId 与 /hole/:holeId/burn)', async () => {
+test('6. 手写阅后即焚专项：脱敏、1MB 大笔迹、格式校验、并发一次拆封返回 meta', async () => {
+  const { holeId, token } = await enter('burn.ink.e2e');
+
+  // 畸形笔迹拒绝
+  const badJson = await apiFetch(`/api/holes/${holeId}/messages`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      kind: 'burn',
+      content: 'not-json',
+      meta: { format: 'ink' },
+      expireKey: 'never',
+      peerId: 'ink-a',
+      senderTag: 'Alice',
+    }),
+  });
+  assert.equal(badJson.status, 400);
+
+  // 越界坐标拒绝
+  const badCoord = await apiFetch(`/api/holes/${holeId}/messages`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      kind: 'burn',
+      content: JSON.stringify({ v: 1, ar: 1, s: [[3, [9999, 10, 50, 0]]] }),
+      meta: { format: 'ink' },
+      expireKey: 'never',
+      peerId: 'ink-a',
+      senderTag: 'Alice',
+    }),
+  });
+  assert.equal(badCoord.status, 400);
+
+  // 普通文字仍受 6KB 限制（未带 format: 'ink'）
+  const bigText = await apiFetch(`/api/holes/${holeId}/messages`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      kind: 'burn',
+      content: 'a'.repeat(7000),
+      meta: {},
+      expireKey: 'never',
+      peerId: 'ink-a',
+      senderTag: 'Alice',
+    }),
+  });
+  assert.equal(bigText.status, 400);
+
+  // 正常手写笔迹（含超过 6KB 的较大矢量笔迹，验证 1MB 上限生效）
+  const pts = [100, 100, 50, 0];
+  for (let i = 1; i < 1200; i++) {
+    pts.push(i % 2 === 0 ? 1 : -1, 0, 50, 12);
+  }
+  const inkPayload = JSON.stringify({
+    v: 1,
+    ar: 1.5,
+    s: [[3.2, pts], [2.8, [200, 200, 60, 100, 20, 10, 55, 16]]],
+  });
+  assert.ok(inkPayload.length > 6 * 1024, 'ink test payload should exceed 6KB text limit');
+
+  const createRes = await apiFetch(`/api/holes/${holeId}/messages`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      kind: 'burn',
+      content: inkPayload,
+      meta: { format: 'ink' },
+      expireKey: 'never',
+      peerId: 'ink-a',
+      senderTag: 'Alice',
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.equal(created.content, '', 'ink burn content must be redacted on create');
+  assert.equal(created.meta.format, 'ink');
+  assert.equal(created.meta.strokeCount, 2);
+  assert.equal(created.meta.pointCount, 1202);
+
+  // /api/config 暴露 1MB 手写上限
+  const cfg = await (await apiFetch('/api/config')).json();
+  assert.equal(cfg.maxBurnInkBytes, 1 * 1024 * 1024);
+
+  // 并发拆封仅首次成功且返回 content 与 meta.format
+  const [o1, o2] = await Promise.all([
+    apiFetch(`/api/holes/${holeId}/messages/${created.id}/burn-open`, {
+      method: 'POST',
+      headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ senderTag: 'Bob' }),
+    }),
+    apiFetch(`/api/holes/${holeId}/messages/${created.id}/burn-open`, {
+      method: 'POST',
+      headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ senderTag: 'Carol' }),
+    }),
+  ]);
+  const statuses = [o1.status, o2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 404]);
+  const winner = o1.status === 200 ? o1 : o2;
+  const body = await winner.json();
+  assert.equal(body.content, inkPayload);
+  assert.equal(body.meta.format, 'ink');
+});
+
+test('7. SPA 深链接刷新回退 (/hole/:holeId 与 /hole/:holeId/burn)', async () => {
   for (const route of ['/', '/hole/test-spa-id', '/hole/test-spa-id/burn']) {
     const res = await apiFetch(route, { headers: { Accept: 'text/html' } });
     assert.equal(res.status, 200, `SPA route failed: ${route}`);

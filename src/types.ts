@@ -30,6 +30,9 @@ export interface Message {
     fileId?: string;
     lang?: string;
     charCount?: number;
+    format?: 'text' | 'ink';
+    strokeCount?: number;
+    pointCount?: number;
     neverExpire?: boolean;
     [key: string]: unknown;
   };
@@ -46,6 +49,7 @@ export interface Message {
 export interface BurnOpenResponse {
   id: number;
   content: string;
+  meta?: Message['meta'];
   senderTag: string;
   peerId: string;
   createdAt: number;
@@ -64,6 +68,9 @@ export interface Config {
   memoryReceiveLimit: number;
   maxTextLen: number;
   maxBurnBytes: number;
+  maxBurnInkBytes: number;
+  maxBurnInkStrokes: number;
+  maxBurnInkPoints: number;
   maxUnreadBurn: number;
   textExpireTiers: ExpireTier[];
   fileExpireTiers: ExpireTier[];

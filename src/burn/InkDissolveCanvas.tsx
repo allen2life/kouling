@@ -48,8 +48,10 @@ export function wrapCanvasText(
 }
 
 interface InkDissolveCanvasProps {
-  /** 需要化作墨屑飘散的文本；为空时不播放动画 */
-  text: string | null;
+  /** 需要化作墨屑飘散的文本；传 sourceCanvas 时可为 null */
+  text?: string | null;
+  /** 可选：直接从离屏画布快照（如手写笔迹）采样消散 */
+  sourceCanvas?: HTMLCanvasElement | null;
   /** 每次变化都会重新触发一次消散动画 */
   runId: number;
   inkColor?: string;
@@ -61,7 +63,8 @@ interface InkDissolveCanvasProps {
 }
 
 export default function InkDissolveCanvas({
-  text,
+  text = null,
+  sourceCanvas = null,
   runId,
   inkColor = '#1f2336',
   fontSize,
@@ -75,7 +78,8 @@ export default function InkDissolveCanvas({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    if (!text || !text.trim()) return;
+    const hasText = Boolean(text && text.trim());
+    if (!hasText && !sourceCanvas) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -96,31 +100,59 @@ export default function InkDissolveCanvas({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const resolvedFontSize =
-      fontSize ?? (width < 480 ? 20 : width < 768 ? 24 : 30);
-    const lineHeight = resolvedFontSize * 1.55;
-    const maxWidth = Math.max(100, Math.min(720, width - 48));
+    let left = 0;
+    let top = 0;
+    let boxW = width;
+    let boxH = height;
 
-    ctx.save();
-    ctx.font = `${resolvedFontSize}px "LXGW WenKai", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", serif`;
-    ctx.fillStyle = inkColor;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    if (sourceCanvas) {
+      // 按比例居中贴合绘制快照
+      const srcW = Math.max(1, sourceCanvas.width);
+      const srcH = Math.max(1, sourceCanvas.height);
+      const scale = Math.min(width / srcW, height / srcH);
+      const drawW = srcW * scale;
+      const drawH = srcH * scale;
+      const dx = (width - drawW) / 2;
+      const dy = (height - drawH) / 2;
+      ctx.drawImage(sourceCanvas, dx, dy, drawW, drawH);
+      left = Math.max(0, Math.floor(dx));
+      top = Math.max(0, Math.floor(dy));
+      boxW = Math.min(width - left, Math.ceil(drawW));
+      boxH = Math.min(height - top, Math.ceil(drawH));
+    } else {
+      const resolvedFontSize =
+        fontSize ?? (width < 480 ? 20 : width < 768 ? 24 : 30);
+      const lineHeight = resolvedFontSize * 1.55;
+      const maxWidth = Math.max(100, Math.min(720, width - 48));
 
-    const lines = wrapCanvasText(ctx, text, maxWidth);
-    const maxVisibleLines = Math.max(1, Math.floor((height - 24) / lineHeight));
-    const renderLines = lines.slice(0, maxVisibleLines);
-    const totalHeight = renderLines.length * lineHeight;
-    const startY = height / 2 - totalHeight / 2 + lineHeight / 2;
+      ctx.save();
+      ctx.font = `${resolvedFontSize}px "LXGW WenKai", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", serif`;
+      ctx.fillStyle = inkColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-    let maxMeasured = 0;
-    for (let i = 0; i < renderLines.length; i++) {
-      const line = renderLines[i];
-      ctx.fillText(line, width / 2, startY + i * lineHeight);
-      const w = ctx.measureText(line).width;
-      if (w > maxMeasured) maxMeasured = w;
+      const lines = wrapCanvasText(ctx, text!, maxWidth);
+      const maxVisibleLines = Math.max(1, Math.floor((height - 24) / lineHeight));
+      const renderLines = lines.slice(0, maxVisibleLines);
+      const totalHeight = renderLines.length * lineHeight;
+      const startY = height / 2 - totalHeight / 2 + lineHeight / 2;
+
+      let maxMeasured = 0;
+      for (let i = 0; i < renderLines.length; i++) {
+        const line = renderLines[i];
+        ctx.fillText(line, width / 2, startY + i * lineHeight);
+        const w = ctx.measureText(line).width;
+        if (w > maxMeasured) maxMeasured = w;
+      }
+      ctx.restore();
+
+      const halfW = Math.max(40, maxMeasured / 2);
+      const pad = 16;
+      left = Math.max(0, Math.floor(width / 2 - halfW - pad));
+      top = Math.max(0, Math.floor(startY - lineHeight / 2 - pad));
+      boxW = Math.min(width - left, Math.ceil(halfW * 2 + pad * 2));
+      boxH = Math.min(height - top, Math.ceil(totalHeight + pad * 2));
     }
-    ctx.restore();
 
     burnSound.playAbsorb(soundEnabled);
 
@@ -147,13 +179,6 @@ export default function InkDissolveCanvas({
       };
     }
 
-    const halfW = Math.max(40, maxMeasured / 2);
-    const pad = 16;
-    const left = Math.max(0, Math.floor(width / 2 - halfW - pad));
-    const top = Math.max(0, Math.floor(startY - lineHeight / 2 - pad));
-    const boxW = Math.min(width - left, Math.ceil(halfW * 2 + pad * 2));
-    const boxH = Math.min(height - top, Math.ceil(totalHeight + pad * 2));
-
     let particles: InkParticle[] = [];
     try {
       const imgData = ctx.getImageData(
@@ -165,7 +190,10 @@ export default function InkDissolveCanvas({
       const data = imgData.data;
       const pw = imgData.width;
       const ph = imgData.height;
-      const step = Math.max(1, Math.round(dpr));
+      // 大画布手写快照适度加大采样步长，避免主线程卡顿
+      const baseStep = Math.max(1, Math.round(dpr));
+      const areaFactor = pw * ph > 900_000 ? 2 : 1;
+      const step = baseStep * areaFactor;
       const raw: { x: number; y: number; alpha: number; normX: number }[] = [];
 
       for (let py = 0; py < ph; py += step) {
@@ -257,7 +285,7 @@ export default function InkDissolveCanvas({
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [text, runId, inkColor, fontSize, durationMs, soundEnabled]);
+  }, [text, sourceCanvas, runId, inkColor, fontSize, durationMs, soundEnabled]);
 
   return (
     <canvas

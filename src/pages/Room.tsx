@@ -93,7 +93,11 @@ export default function Room() {
   const [sendDissolveText, setSendDissolveText] = useState<string | null>(null);
   const [sendDissolveRunId, setSendDissolveRunId] = useState(0);
   const [confirmSelfOpen, setConfirmSelfOpen] = useState<Message | null>(null);
-  const [revealedBurn, setRevealedBurn] = useState<{ text: string; senderTag: string } | null>(null);
+  const [revealedBurn, setRevealedBurn] = useState<{
+    text: string;
+    format: 'text' | 'ink';
+    senderTag: string;
+  } | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -329,7 +333,8 @@ export default function Room() {
     setConfirmSelfOpen(null);
     try {
       const res = await openBurnMessage(msg.id);
-      setRevealedBurn({ text: res.content, senderTag: res.senderTag });
+      const format = res.meta?.format === 'ink' || msg.meta?.format === 'ink' ? 'ink' : 'text';
+      setRevealedBurn({ text: res.content, format, senderTag: res.senderTag });
     } catch (err) {
       showError((err as Error)?.message || '拆封失败，可能已被焚毁');
     }
@@ -1094,6 +1099,7 @@ export default function Room() {
       {revealedBurn && (
         <BurnRevealOverlay
           text={revealedBurn.text}
+          format={revealedBurn.format}
           senderTag={revealedBurn.senderTag}
           skin="midnight"
           soundEnabled={loadBurnSoundPref()}
