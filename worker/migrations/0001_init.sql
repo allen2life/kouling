@@ -1,29 +1,24 @@
 CREATE TABLE IF NOT EXISTS holes (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    pwd TEXT NOT NULL UNIQUE,
-    total_messages INTEGER DEFAULT 0,
-    total_bytes INTEGER DEFAULT 0,
-    valid_messages INTEGER DEFAULT 0,
-    valid_bytes INTEGER DEFAULT 0,
-    created_at INTEGER DEFAULT 0,
-    updated_at INTEGER DEFAULT 0
+  id TEXT PRIMARY KEY,
+  pwd TEXT NOT NULL UNIQUE COLLATE BINARY,
+  created_at INTEGER NOT NULL,
+  last_active_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    hole_id TEXT NOT NULL,
-    content TEXT NOT NULL,
-    type TEXT NOT NULL,
-    file_path TEXT,
-    file_size INTEGER DEFAULT 0,
-    created_at INTEGER DEFAULT 0,
-    expire_at INTEGER DEFAULT 1,
-    FOREIGN KEY (hole_id) REFERENCES holes (id)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hole_id TEXT NOT NULL REFERENCES holes(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('text','code','file','p2p_file','burn')),
+  content TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '{}',
+  file_path TEXT NOT NULL DEFAULT '',
+  file_size INTEGER NOT NULL DEFAULT 0,
+  sender_tag TEXT NOT NULL DEFAULT '',
+  peer_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  expire_at INTEGER NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_hole_pwd ON holes(pwd);
-CREATE INDEX IF NOT EXISTS idx_messages_hole_id ON messages(hole_id);
-CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
-CREATE INDEX IF NOT EXISTS idx_messages_expire_at ON messages(expire_at);
-CREATE INDEX IF NOT EXISTS idx_messages_file_path ON messages(file_path);
+CREATE INDEX IF NOT EXISTS idx_messages_hole_id ON messages(hole_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_expire ON messages(expire_at);
+CREATE INDEX IF NOT EXISTS idx_messages_hole_kind_expire ON messages(hole_id, kind, expire_at);

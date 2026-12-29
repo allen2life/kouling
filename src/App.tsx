@@ -1,15 +1,18 @@
-import React from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
+import { HoleSessionLayout } from './context/HoleSessionContext';
 import Home from './pages/Home';
-import Chat from './pages/Chat';
+import Room from './pages/Room';
+import BurnSanctuary from './pages/BurnSanctuary';
 
-const App: React.FC = () => {
+export default function App() {
   return (
-      <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/hole/:holeId" element={<Chat />} />
-      </Routes>
+    <Routes>
+      <Route path="/" element={<Home />} />
+      <Route path="/hole/:holeId" element={<HoleSessionLayout />}>
+        <Route index element={<Room />} />
+        <Route path="burn" element={<BurnSanctuary />} />
+      </Route>
+      <Route path="*" element={<Home />} />
+    </Routes>
   );
-};
-
-export default App; 
+}

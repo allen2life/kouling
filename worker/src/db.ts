@@ -1,249 +1,348 @@
-import { MAX_EXPIRATION_SECONDS } from './config';
-import { HoleRow, MessageRow, SortType } from './types';
-import { generateId, getUnixStamp } from './utils';
+import { randomHex } from './utils';
+import type { HoleRow, HoleStats, MessageDTO, MessageKind, MessageRow, Stats } from './types';
 
-const SORT_ORDER_MAP: Record<SortType, string> = {
-  created_desc: 'created_at DESC, rowid DESC',
-  created_asc: 'created_at ASC, rowid ASC',
-  expire_desc: 'expire_at DESC, rowid DESC',
-  expire_asc: 'expire_at ASC, rowid ASC',
-};
-
-export function isValidSortType(value: string): value is SortType {
-  return value in SORT_ORDER_MAP;
-}
-
-export async function createHole(db: D1Database, name: string, pwd: string): Promise<HoleRow> {
-  const holeId = generateId();
-  const createdAt = getUnixStamp();
-
-  await db
-    .prepare('INSERT INTO holes (id, name, pwd, created_at) VALUES (?, ?, ?, ?)')
-    .bind(holeId, name, pwd, createdAt)
-    .run();
-
+export function rowToDto(row: MessageRow): MessageDTO {
+  let meta: Record<string, unknown> = {};
+  if (row.meta) {
+    try {
+      const parsed = JSON.parse(row.meta);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        meta = parsed as Record<string, unknown>;
+      }
+    } catch {
+      meta = {};
+    }
+  }
   return {
-    id: holeId,
-    name,
-    pwd,
-    total_messages: 0,
-    total_bytes: 0,
-    valid_messages: 0,
-    valid_bytes: 0,
-    created_at: createdAt,
-    updated_at: 0,
+    id: Number(row.id),
+    holeId: row.hole_id,
+    kind: row.kind,
+    // 阅后即焚消息在列表与广播中严禁泄露正文
+    content: row.kind === 'burn' ? '' : row.content,
+    meta,
+    senderTag: row.sender_tag,
+    peerId: row.peer_id,
+    createdAt: Number(row.created_at),
+    expireAt: Number(row.expire_at),
   };
 }
 
-export async function getHoleByPwd(db: D1Database, pwd: string): Promise<HoleRow | null> {
-  const row = await db
-    .prepare('SELECT * FROM holes WHERE pwd = ?')
+export async function enterHole(
+  db: D1Database,
+  pwd: string,
+  now: number,
+): Promise<{ hole: HoleRow; created: boolean }> {
+  const existing = await db
+    .prepare('SELECT id, pwd, created_at, last_active_at FROM holes WHERE pwd = ?')
     .bind(pwd)
     .first<HoleRow>();
-  return row ?? null;
-}
 
-export async function getHoleById(db: D1Database, holeId: string): Promise<HoleRow | null> {
-  const row = await db
-    .prepare('SELECT * FROM holes WHERE id = ?')
-    .bind(holeId)
-    .first<HoleRow>();
-  return row ?? null;
-}
-
-export async function getActiveMessageCount(db: D1Database, holeId: string): Promise<number> {
-  const now = getUnixStamp();
-  const row = await db
-    .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE hole_id = ? AND expire_at > ?')
-    .bind(holeId, now)
-    .first<{ cnt: number }>();
-  return row ? Number(row.cnt) : 0;
-}
-
-export async function createMessageWithStats(
-  db: D1Database,
-  params: {
-    holeId: string;
-    content: string;
-    msgType: 'text' | 'code' | 'image' | 'file';
-    expireIn: number;
-    filePath: string | null;
-    fileSize: number;
-    statsBytes: number;
+  if (existing) {
+    await db
+      .prepare('UPDATE holes SET last_active_at = ? WHERE id = ?')
+      .bind(now, existing.id)
+      .run();
+    return { hole: { ...existing, last_active_at: now }, created: false };
   }
+
+  const newId = randomHex(16);
+  await db
+    .prepare(
+      'INSERT OR IGNORE INTO holes (id, pwd, created_at, last_active_at) VALUES (?, ?, ?, ?)',
+    )
+    .bind(newId, pwd, now, now)
+    .run();
+
+  const row = await db
+    .prepare('SELECT id, pwd, created_at, last_active_at FROM holes WHERE pwd = ?')
+    .bind(pwd)
+    .first<HoleRow>();
+
+  if (!row) {
+    throw new Error('Failed to create or load hole');
+  }
+  return { hole: row, created: row.id === newId };
+}
+
+export async function createMessage(
+  db: D1Database,
+  input: {
+    holeId: string;
+    kind: MessageKind;
+    content: string;
+    meta: Record<string, unknown>;
+    filePath?: string;
+    fileSize?: number;
+    senderTag: string;
+    peerId: string;
+    createdAt: number;
+    expireAt: number;
+  },
 ): Promise<MessageRow> {
-  const messageId = generateId();
-  const createdAt = getUnixStamp();
-  const expireAt = createdAt + params.expireIn;
+  const metaStr = JSON.stringify(input.meta ?? {});
+  const filePath = input.filePath ?? '';
+  const fileSize = input.fileSize ?? 0;
 
-  const insertMessage = db
-    .prepare(
-      `INSERT INTO messages (id, hole_id, content, type, file_path, file_size, created_at, expire_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      messageId,
-      params.holeId,
-      params.content,
-      params.msgType,
-      params.filePath,
-      params.fileSize,
-      createdAt,
-      expireAt
-    );
+  const [insertRes] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO messages (hole_id, kind, content, meta, file_path, file_size, sender_tag, peer_id, created_at, expire_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        input.holeId,
+        input.kind,
+        input.content,
+        metaStr,
+        filePath,
+        fileSize,
+        input.senderTag,
+        input.peerId,
+        input.createdAt,
+        input.expireAt,
+      ),
+    db
+      .prepare('UPDATE holes SET last_active_at = ? WHERE id = ?')
+      .bind(input.createdAt, input.holeId),
+  ]);
 
-  const updateHoleStats = db
-    .prepare(
-      `UPDATE holes
-       SET total_messages = total_messages + 1,
-           total_bytes = total_bytes + ?,
-           valid_messages = valid_messages + 1,
-           valid_bytes = valid_bytes + ?,
-           updated_at = ?
-       WHERE id = ?`
-    )
-    .bind(params.statsBytes, params.statsBytes, createdAt, params.holeId);
-
-  await db.batch([insertMessage, updateHoleStats]);
-
+  const id = Number(insertRes.meta.last_row_id);
   return {
-    id: messageId,
-    hole_id: params.holeId,
-    content: params.content,
-    type: params.msgType,
-    file_path: params.filePath,
-    created_at: createdAt,
-    expire_at: expireAt,
+    id,
+    hole_id: input.holeId,
+    kind: input.kind,
+    content: input.content,
+    meta: metaStr,
+    file_path: filePath,
+    file_size: fileSize,
+    sender_tag: input.senderTag,
+    peer_id: input.peerId,
+    created_at: input.createdAt,
+    expire_at: input.expireAt,
   };
 }
 
-export async function getActiveMessageByFilePath(
+export async function listMessages(
   db: D1Database,
-  filePath: string
-): Promise<Pick<MessageRow, 'id' | 'hole_id' | 'content' | 'type' | 'file_path' | 'expire_at'> | null> {
-  const now = getUnixStamp();
+  holeId: string,
+  beforeId: number,
+  limit: number,
+  now: number,
+): Promise<{ messages: MessageDTO[]; hasMore: boolean }> {
+  const safeLimit = Math.max(1, Math.min(100, limit || 30));
+  const sql =
+    beforeId > 0
+      ? `SELECT id, hole_id, kind, content, meta, file_path, file_size, sender_tag, peer_id, created_at, expire_at
+         FROM messages
+         WHERE hole_id = ? AND (expire_at = 0 OR expire_at > ?) AND id < ?
+         ORDER BY id DESC
+         LIMIT ?`
+      : `SELECT id, hole_id, kind, content, meta, file_path, file_size, sender_tag, peer_id, created_at, expire_at
+         FROM messages
+         WHERE hole_id = ? AND (expire_at = 0 OR expire_at > ?)
+         ORDER BY id DESC
+         LIMIT ?`;
+
+  const stmt =
+    beforeId > 0
+      ? db.prepare(sql).bind(holeId, now, beforeId, safeLimit + 1)
+      : db.prepare(sql).bind(holeId, now, safeLimit + 1);
+
+  const res = await stmt.all<MessageRow>();
+  const rows = res.results ?? [];
+  const hasMore = rows.length > safeLimit;
+  const page = hasMore ? rows.slice(0, safeLimit) : rows;
+  page.reverse();
+  return { messages: page.map(rowToDto), hasMore };
+}
+
+export async function getMessageById(
+  db: D1Database,
+  holeId: string,
+  msgId: number,
+): Promise<MessageRow | null> {
+  return db
+    .prepare(
+      `SELECT id, hole_id, kind, content, meta, file_path, file_size, sender_tag, peer_id, created_at, expire_at
+       FROM messages
+       WHERE id = ? AND hole_id = ?`,
+    )
+    .bind(msgId, holeId)
+    .first<MessageRow>();
+}
+
+export async function countUnreadBurnMessages(
+  db: D1Database,
+  holeId: string,
+  now: number,
+): Promise<number> {
   const row = await db
     .prepare(
-      `SELECT id, hole_id, content, type, file_path, expire_at
+      `SELECT COUNT(*) AS cnt
        FROM messages
-       WHERE file_path = ? AND expire_at > ?
-       LIMIT 1`
+       WHERE hole_id = ? AND kind = 'burn' AND (expire_at = 0 OR expire_at > ?)`,
     )
-    .bind(filePath, now)
-    .first<Pick<MessageRow, 'id' | 'hole_id' | 'content' | 'type' | 'file_path' | 'expire_at'>>();
+    .bind(holeId, now)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+export async function extendMessage(
+  db: D1Database,
+  holeId: string,
+  msgId: number,
+  seconds: number,
+  maxExpireAt: number,
+  now: number,
+): Promise<number | null> {
+  const row = await db
+    .prepare(
+      `UPDATE messages
+       SET expire_at = MAX(expire_at, MIN(expire_at + ?, ?))
+       WHERE id = ? AND hole_id = ? AND kind != 'burn' AND expire_at > ?
+       RETURNING expire_at`,
+    )
+    .bind(seconds, maxExpireAt, msgId, holeId, now)
+    .first<{ expire_at: number }>();
+  return row ? Number(row.expire_at) : null;
+}
+
+export async function bindP2PPeer(
+  db: D1Database,
+  holeId: string,
+  msgId: number,
+  peerId: string,
+  senderTag: string,
+  now: number,
+): Promise<boolean> {
+  const res = senderTag
+    ? await db
+        .prepare(
+          `UPDATE messages
+           SET peer_id = ?, sender_tag = ?
+           WHERE id = ? AND hole_id = ? AND kind = 'p2p_file' AND expire_at > ?`,
+        )
+        .bind(peerId, senderTag, msgId, holeId, now)
+        .run()
+    : await db
+        .prepare(
+          `UPDATE messages
+           SET peer_id = ?
+           WHERE id = ? AND hole_id = ? AND kind = 'p2p_file' AND expire_at > ?`,
+        )
+        .bind(peerId, msgId, holeId, now)
+        .run();
+
+  return Number(res.meta.changes ?? 0) > 0;
+}
+
+export interface BurnOpenedRow {
+  id: number;
+  content: string;
+  sender_tag: string;
+  peer_id: string;
+  created_at: number;
+}
+
+export async function atomicBurnOpen(
+  db: D1Database,
+  holeId: string,
+  msgId: number,
+  now: number,
+): Promise<BurnOpenedRow | null> {
+  const row = await db
+    .prepare(
+      `DELETE FROM messages
+       WHERE id = ? AND hole_id = ? AND kind = 'burn' AND (expire_at = 0 OR expire_at > ?)
+       RETURNING id, content, sender_tag, peer_id, created_at`,
+    )
+    .bind(msgId, holeId, now)
+    .first<BurnOpenedRow>();
+
   return row ?? null;
 }
 
-export class ExpirationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ExpirationError';
-  }
-}
-
-export async function updateMessageExpiration(
+export async function getHoleFileBytes(
   db: D1Database,
   holeId: string,
-  messageId: string,
-  expireInSeconds: number,
-  maxLifetime: number = MAX_EXPIRATION_SECONDS
-): Promise<number | null> {
+  now: number,
+): Promise<number> {
   const row = await db
-    .prepare('SELECT created_at, expire_at FROM messages WHERE hole_id = ? AND id = ?')
-    .bind(holeId, messageId)
-    .first<{ created_at: number; expire_at: number }>();
-
-  if (!row) {
-    return null;
-  }
-
-  const now = getUnixStamp();
-  const createdAt = Number(row.created_at);
-  const currentExpireAt = Number(row.expire_at);
-  const maxExpireAt = createdAt + maxLifetime;
-
-  if (currentExpireAt <= now) {
-    throw new ExpirationError('消息已过期，无法续期');
-  }
-  if (currentExpireAt >= maxExpireAt || now >= maxExpireAt) {
-    const days = Math.max(1, Math.floor(maxLifetime / 86400));
-    throw new ExpirationError(`已达最长有效期上限（${days}天）`);
-  }
-
-  const updateResult = await db
     .prepare(
-      `UPDATE messages
-       SET expire_at = MIN(created_at + ?, MAX(expire_at, ?) + ?)
-       WHERE hole_id = ? AND id = ? AND expire_at > ?`
+      `SELECT COALESCE(SUM(file_size), 0) AS total
+       FROM messages
+       WHERE hole_id = ? AND kind = 'file' AND expire_at > ?`,
     )
-    .bind(maxLifetime, now, expireInSeconds, holeId, messageId, now)
-    .run();
-
-  if (!updateResult.meta || updateResult.meta.changes === 0) {
-    return null;
-  }
-
-  const updated = await db
-    .prepare('SELECT expire_at FROM messages WHERE hole_id = ? AND id = ?')
-    .bind(holeId, messageId)
-    .first<{ expire_at: number }>();
-
-  return updated ? Number(updated.expire_at) : null;
+    .bind(holeId, now)
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
 }
 
-export async function getMessages(
+export async function getGlobalFileBytes(db: D1Database, now: number): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COALESCE(SUM(file_size), 0) AS total
+       FROM messages
+       WHERE kind = 'file' AND expire_at > ?`,
+    )
+    .bind(now)
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
+}
+
+export async function getHoleStats(
   db: D1Database,
   holeId: string,
-  sortBy: SortType = 'created_desc',
-  options: {
-    lastId?: string | null;
-    beforeId?: string | null;
-    limit?: number;
-  } = {}
-): Promise<{ messages: MessageRow[]; hasMore: boolean }> {
-  const orderClause = SORT_ORDER_MAP[sortBy] ?? SORT_ORDER_MAP.created_desc;
-  const sortCol = sortBy === 'expire_asc' || sortBy === 'expire_desc' ? 'expire_at' : 'created_at';
-  const limit = options.limit ?? 50;
-  const now = getUnixStamp();
-
-  let query =
-    'SELECT id, hole_id, content, type, file_path, created_at, expire_at FROM messages WHERE hole_id = ? AND expire_at > ?';
-  const params: (string | number)[] = [holeId, now];
-
-  if (options.lastId) {
-    const anchor = await db
-      .prepare(`SELECT ${sortCol} AS sort_val, rowid FROM messages WHERE hole_id = ? AND id = ?`)
-      .bind(holeId, options.lastId)
-      .first<{ sort_val: number; rowid: number }>();
-    if (!anchor) {
-      return { messages: [], hasMore: false };
-    }
-    const anchorVal = Number(anchor.sort_val);
-    const anchorRowid = Number(anchor.rowid);
-    query += ` AND (${sortCol} > ? OR (${sortCol} = ? AND rowid > ?))`;
-    params.push(anchorVal, anchorVal, anchorRowid);
-  } else if (options.beforeId) {
-    const anchor = await db
-      .prepare(`SELECT ${sortCol} AS sort_val, rowid FROM messages WHERE hole_id = ? AND id = ?`)
-      .bind(holeId, options.beforeId)
-      .first<{ sort_val: number; rowid: number }>();
-    if (!anchor) {
-      return { messages: [], hasMore: false };
-    }
-    const anchorVal = Number(anchor.sort_val);
-    const anchorRowid = Number(anchor.rowid);
-    query += ` AND (${sortCol} < ? OR (${sortCol} = ? AND rowid < ?))`;
-    params.push(anchorVal, anchorVal, anchorRowid);
-  }
-
-  query += ` ORDER BY ${orderClause} LIMIT ?`;
-  params.push(limit + 1);
-
-  const result = await db.prepare(query).bind(...params).all<MessageRow>();
-  const rows = result.results ?? [];
-  const hasMore = rows.length > limit;
+  now: number,
+): Promise<HoleStats> {
+  const row = await db
+    .prepare(
+      `SELECT
+         COUNT(*) AS cnt,
+         COALESCE(SUM(CASE
+           WHEN kind = 'file' THEN file_size
+           WHEN kind = 'burn' THEN 0
+           ELSE LENGTH(CAST(content AS BLOB))
+         END), 0) AS bytes
+       FROM messages
+       WHERE hole_id = ? AND (expire_at = 0 OR expire_at > ?)`,
+    )
+    .bind(holeId, now)
+    .first<{ cnt: number; bytes: number }>();
   return {
-    messages: rows.slice(0, limit),
-    hasMore,
+    validMessages: Number(row?.cnt ?? 0),
+    validBytes: Number(row?.bytes ?? 0),
+  };
+}
+
+export async function getGlobalStats(
+  db: D1Database,
+  globalQuotaBytes: number,
+  now: number,
+): Promise<Stats> {
+  const [holesRow, activeRow, msgRow, filesUsedBytes] = await Promise.all([
+    db.prepare('SELECT COUNT(*) AS cnt FROM holes').first<{ cnt: number }>(),
+    db
+      .prepare(
+        `SELECT COUNT(DISTINCT h.id) AS cnt
+         FROM holes h
+         LEFT JOIN messages m ON m.hole_id = h.id AND (m.expire_at = 0 OR m.expire_at > ?)
+         WHERE h.last_active_at >= ? OR m.id IS NOT NULL`,
+      )
+      .bind(now, now - 86400)
+      .first<{ cnt: number }>(),
+    db
+      .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE expire_at = 0 OR expire_at > ?')
+      .bind(now)
+      .first<{ cnt: number }>(),
+    getGlobalFileBytes(db, now),
+  ]);
+
+  return {
+    holes: Number(holesRow?.cnt ?? 0),
+    activeHoles: Number(activeRow?.cnt ?? 0),
+    messages: Number(msgRow?.cnt ?? 0),
+    filesUsedBytes,
+    globalQuotaBytes,
   };
 }

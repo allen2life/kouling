@@ -1,98 +1,29 @@
-# kouling — Cloudflare 全栈部署指南（Worker + D1 + R2）
+# 口令树洞 Worker 后端
 
-本目录包含 Cloudflare Workers 后端源码、D1 迁移脚本与本地端到端测试。根目录的前端静态产物（`../build`）由本 Worker 通过 Static Assets 一体托管。
+基于 Cloudflare 全栈架构（Worker + SQLite-backed Durable Objects WebSocket + D1 + R2 + Cron Triggers + 公共 STUN）。
 
-## 本地开发与验证
+## 核心能力
+- **鉴权与凭证**：Web Crypto HMAC-SHA256 无状态 6 小时 Token（密钥来自 `AUTH_SECRET`）；30 秒一次性 WS Ticket 由对应 `HoleRoom` Durable Object SQLite 表原子核销，禁止复用。
+- **实时房间（`HoleRoom`）**：WebSocket Hibernation API + `setWebSocketAutoResponse` 自动回复 25 秒 `ping/pong` 心跳（不唤醒 DO）；支持 `hello` / `peer-joined` / `peer-left` / `signal` / `msg.new` / `msg.update` / `msg.burned`。
+- **图片暂存与安全边界**：`POST /api/holes/:holeId/files` 仅接收 ≤5MB 真实图片（JPEG/PNG/GIF/WebP 魔数校验 + 宽高解析 + 单洞 100MB / 全局 2GB 配额）；下载接口 `GET /api/holes/:holeId/files/:msgId` 强校验 Bearer Token 防盗链。普通大文件走浏览器 WebRTC P2P 直传（公共 STUN，零中转）。
+- **阅后即焚**：`kind = 'burn'` 默认 `expire_at = 0`（未读永存），列表与广播严禁返回明文；单洞上限 50 条；`POST /api/holes/:holeId/messages/:msgId/burn-open` 原子 `DELETE ... RETURNING` 确保并发拆封仅首次可读并广播 `msg.burned`。
+- **定时清理**：每小时 Cron 仅清理 `expire_at > 0 AND expire_at <= now` 的过期消息与对应 R2 对象（每批 ≤1000），不误删 `expire_at = 0` 的未读焚语。
 
-1. **构建前端产物（项目根目录）**
-   ```bash
-   npm run build
-   ```
-   `public/.assetsignore` 会随构建复制到 `build/.assetsignore`，部署时自动忽略 `*.psd` 和 `*.map`。
+## 配置说明
+- 复制 `wrangler.example.jsonc` 为 `wrangler.jsonc`，填入自己的 D1 `database_id`、R2 `bucket_name` 和 `CORS_ORIGINS`。
+- `assets.directory` 指向 `../dist`，`run_worker_first` 必须覆盖 `["/api/*", "/ws"]`。
+- 本地开发时在 `worker/.dev.vars` 中设置 `AUTH_SECRET=your-local-secret`。
 
-2. **安装 Worker 依赖并应用本地 D1 迁移（`worker/` 目录）**
-   ```bash
-   cd worker
-   npm install
-   npm run db:migrate:local
-   ```
+## 首次上线步骤
+1. 在项目根目录构建前端：`npm install && npm run build`
+2. 在 `worker/` 安装依赖：`npm install`
+3. 创建 D1 与 R2：`npx wrangler d1 create kouling-db`、`npx wrangler r2 bucket create kouling-uploads`
+4. 应用数据库迁移：`npx wrangler d1 migrations apply kouling-db --remote`
+5. 注入生产签名密钥：`npx wrangler secret put AUTH_SECRET`
+6. 部署：`npx wrangler deploy`
 
-3. **类型检查与自动化端到端测试**
-   ```bash
-   npm run typecheck
-   npm test
-   ```
-   > 端到端测试默认加载 `./wrangler.example.jsonc` 并使用本地模拟的 D1/R2，无需先填写线上 `database_id`。
-
-4. **本地联调运行**
-   ```bash
-   npm run dev
-   ```
-   - 如需配合根目录 `npm start`（端口 3000）联调，可在 `worker/.dev.vars` 中设置：
-     ```ini
-     CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
-     ```
-   - 定时清理任务（`scheduled`）已包含在 `npm test` 端到端测试中；线上由 Cloudflare Cron Triggers 按 `0 * * * *` 自动触发。
-
----
-
-## 首次上线操作清单
-
-> 以下命令除构建前端外均在 `worker/` 目录执行。
-
-### 1. 复制配置并登录 Cloudflare 账号
+## 本地验证
 ```bash
-cp wrangler.example.jsonc wrangler.jsonc
-npx wrangler login
+npm run typecheck
+npm test
 ```
-
-### 2. 创建远程 D1 数据库并回填 ID
-```bash
-npx wrangler d1 create kouling-db
-```
-将命令输出中的 `database_id` 替换到 `worker/wrangler.jsonc` 的：
-```jsonc
-"database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
-```
-
-### 3. 创建远程 R2 存储桶
-```bash
-npx wrangler r2 bucket create kouling-uploads
-```
-若使用其他桶名，同步修改 `worker/wrangler.jsonc` 中的 `r2_buckets[0].bucket_name`。
-
-### 4. 配置允许的跨域来源
-将 `worker/wrangler.jsonc` 中 `vars.CORS_ORIGINS` 的 `https://example.com` 改为你的实际域名（多个域名用英文逗号分隔）。
-
-### 5. 执行远程 D1 建表迁移
-```bash
-npm run db:migrate:remote
-```
-
-### 6. 构建前端生产包并部署 Worker
-在项目根目录构建最新前端：
-```bash
-cd ..
-npm run build
-```
-回到 `worker/` 目录部署：
-```bash
-cd worker
-npm run deploy
-```
-
-### 7. 绑定自定义域名
-前提：你的域名已接入 Cloudflare DNS。
-- **方式 A（推荐，Dashboard）**：Cloudflare Dashboard → **Workers & Pages** → `kouling` → **Settings** → **Domains & Routes** → **Add** → **Custom Domain**。
-- **方式 B（配置声明）**：在 `worker/wrangler.jsonc` 顶层加入：
-  ```jsonc
-  "routes": [
-    { "pattern": "your-domain.example.com", "custom_domain": true }
-  ]
-  ```
-  然后重新执行 `npm run deploy`。
-
-### 8. 上线后核对项
-- 打开站点，创建树洞并直接刷新 `/hole/<holeId>` 确认 SPA 路由正常。
-- 测试发送文本、代码、图片与文件消息，并验证文件下载与图片展示。
-- 在 Dashboard → Worker → **Settings** → **Triggers** 确认每小时 Cron Trigger（`0 * * * *`）已生效。

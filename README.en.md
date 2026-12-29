@@ -1,70 +1,31 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/logo-dark.svg" />
-    <img src="./docs/logo.svg" alt="kouling" height="84" />
-  </picture>
-</p>
+# kouling (Passphrase Treehole)
 
-<p align="center">
-  A passphrase-based (<code>X.Y.Z</code>) temporary relay for text, code, images, and files.<br />
-  No registration required · Self-hosted on Cloudflare Workers + D1 + R2.
-</p>
-
-<p align="center">
-  <a href="./README.md">中文文档</a> ·
-  <a href="#quick-deploy">Quick Deploy</a> ·
-  <a href="#local-development">Local Dev</a> ·
-  <a href="./LICENSE">MIT License</a>
-</p>
-
----
+A passphrase-based realtime relay for text, code, images, zero-relay WebRTC P2P file transfers, and burn-after-reading secrets — powered by Cloudflare Workers, Durable Objects WebSockets, D1, R2, Cron Triggers, and public STUN.
 
 ## Features
+- **3-segment passphrase rooms** (`x.y.z`, case-sensitive, auto-created on first entry) with stateless 6-hour HMAC-SHA256 tokens.
+- **Realtime Durable Object rooms**: WebSocket Hibernation API with platform auto-response `ping/pong` heartbeats, reconnect sync, and live peer presence.
+- **Zero-relay WebRTC P2P file transfer**: public STUN only (`relay` candidates rejected), chunked flow control, streaming disk writes, and resumable transfers.
+- **Image hosting on R2**: magic-byte verified JPEG/PNG/GIF/WebP up to 5MB with dimension extraction and bearer-authenticated downloads; oversized files smoothly fall back to P2P.
+- **Burn-after-reading (unread forever, destroyed on open)**:
+  - Wax-seal cards inside the room (with self-open confirmation and live `msg.burned` sync).
+  - Fullscreen **Burn Sanctuary** (`/hole/:holeId/burn`) with Parchment / Midnight Ink themes, organic char-by-char reveal, Canvas ink-particle dissolve, synthesized Web Audio sounds, and optional 2.8s idle auto-send.
+  - Atomic `DELETE ... RETURNING` guarantees only the first opener reads the message; list and WS broadcasts always redact plaintext, and Cron skips `expire_at = 0` unread secrets.
 
-- **No sign-up**: Enter a 3-segment passphrase (`X.Y.Z`, 0–6 letters/digits/underscores/CJK chars per segment). Opens an existing space or creates a new one automatically.
-- **Rich payloads**: Text snippets, code blocks, images, documents, archives, and source files.
-- **Safe code storage**: Uploaded code files (`.py`, `.js`, `.ts`, `.html`, etc.) are stored as `.txt` in R2 and served as forced attachments with the original filename.
-- **Auto-expiration**: Configurable retention (up to 30 days) with an hourly Cron Trigger purging expired rows and R2 objects.
-- **Single-Worker hosting**: Serves the React SPA via Workers Static Assets alongside `/api/*` and `/uploads/*`.
-
-## Quick Deploy
-
+## Setup & Local Testing
 ```bash
-# 1. Build frontend
-npm install && npm run build
+# Frontend (Vite + React + TypeScript)
+npm install
+npm run build
 
-# 2. Configure Worker
-cd worker && npm install
-cp wrangler.example.jsonc wrangler.jsonc
-npx wrangler login
-
-# 3. Provision D1 & R2
-npx wrangler d1 create kouling-db
-npx wrangler r2 bucket create kouling-uploads
-# Update database_id and CORS_ORIGINS in worker/wrangler.jsonc
-
-# 4. Migrate & deploy
-npm run db:migrate:remote
-npm run deploy
-```
-
-## Local Development
-
-```bash
-npm install && npm run build
-cd worker && npm install
-npm run db:migrate:local
+# Worker (isolated dependencies)
+cd worker
+npm install
 npm run typecheck
 npm test
-npm run dev
 ```
 
-Optional frontend overrides are documented in [.env.example](./.env.example).
-
-## Security Note
-
-`kouling` is designed for **temporary convenience sharing** without accounts or end-to-end encryption. Do not store sensitive or long-term confidential data without adding access control.
+For first-time Cloudflare deployment (creating D1/R2, applying migrations, setting `AUTH_SECRET`, and deploying), see [worker/README.md](worker/README.md).
 
 ## License
-
-[MIT](./LICENSE) © 2026 allen2life
+MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

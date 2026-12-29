@@ -1,137 +1,48 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/logo-dark.svg" />
-    <img src="./docs/logo.svg" alt="口令树洞 kouling" height="84" />
-  </picture>
-</p>
+# 口令树洞 (kouling)
 
-<p align="center">
-  一个三段式口令（<code>X.Y.Z</code>），无需注册即可临时传送文本、代码、图片与文件。<br />
-  基于 Cloudflare Workers + D1 + R2 一体化部署，零服务器运维。
-</p>
+一个口令，实时传送文字、代码、图片、WebRTC 点对点大文件与「未读永存、拆封即焚」阅后即焚密信；无需注册，基于 Cloudflare 全栈架构零服务器成本运行。
 
-<p align="center">
-  <a href="./README.en.md">English</a> ·
-  <a href="#快速部署到-cloudflare">快速部署</a> ·
-  <a href="#本地开发与测试">本地开发</a> ·
-  <a href="./LICENSE">MIT License</a>
-</p>
+## 核心特性
+- **三段口令进入**：`x.y.z`（大小写敏感、支持中文/英文/数字/下划线），不存在自动建洞，6 小时无状态 HMAC 凭证自动续签。
+- **实时房间（Durable Objects WebSocket）**：WebSocket Hibernation API + 自动 `ping/pong` 心跳、指数退避重连、在线成员列表与实时同步。
+- **纯 P2P 零中转大文件直传（WebRTC）**：公共 STUN 建链、拒绝 `relay` 中转候选、分块流控背压、磁盘流式写入与断点续传。
+- **图片暂存（R2）**：≤5MB 真实图片（JPEG/PNG/GIF/WebP 魔数校验与宽高解析），防盗链鉴权下载；超限自动引导一键转 P2P。
+- **阅后即焚（未读永存 · 拆封即焚）**：
+  - 树洞内火漆密封卡（发件人防误触二次确认 + 实时焚毁同步）；
+  - 全屏沉浸「焚语秘境」（`/hole/:holeId/burn`，复古羊皮纸 / 星夜暗墨双皮肤、逐字浮现阅读、Canvas 墨屑消散动画、Web Audio 原生合成音效、可选 2.8 秒停顿自动发送）；
+  - 服务端原子 `DELETE ... RETURNING` 确保并发拆封只有首次可读，列表与广播均脱敏隐藏正文，Cron 清理不误删未读焚语。
 
----
+## 架构目录
+- `src/`：Vite + React 18 + TypeScript + Tailwind CSS + CodeMirror 6 + WebRTC P2P + 墨屑消散引擎。
+- `worker/`：独立隔离依赖的 Cloudflare Worker（Durable Objects `HoleRoom` + D1 + R2 + Cron）。
+- `public/` & `docs/`：站点图标、背景图、Logo SVG 与社交预览图。
+- `THIRD_PARTY_NOTICES.txt`：第三方开源致谢（含 PrivyDrop MIT 致谢）。
 
-## 特性
+## 环境变量
+前端（根目录 `.env.*`）：
+- `VITE_SITE_NAME`：页脚站点名（默认 `口令树洞`）
+- `VITE_ICP_BEIAN`：可选备案号（留空不显示）
 
-- **零门槛进入**：输入 `X.Y.Z` 三段口令（每段 0–6 个英文、数字、下划线或中文字符），存在即进入，不存在自动创建新树洞。
-- **多种消息类型**：支持纯文本、代码片段、图片与常见文件（文档、压缩包、源码）。
-- **代码文件安全存储**：上传的 `.py`、`.js`、`.ts`、`.html` 等代码文件在 R2 中统一改存为 `.txt`，下载时通过响应头恢复原文件名并强制附件下载。
-- **到期自动清理**：支持自定义消息有效期（最长 30 天），Cloudflare Cron Trigger 每小时自动清理过期消息与对应 R2 文件。
-- **二维码分享**：树洞内一键生成当前链接二维码，方便跨设备扫码或复制链接进入。
-- **单 Worker 一体托管**：前端静态产物由 Workers Static Assets 直接托管，`/api/*` 与 `/uploads/*` 交由 Worker 处理，无额外服务器成本。
+后端（`worker/`）：
+- `AUTH_SECRET`：HMAC 签名密钥（本地用 `worker/.dev.vars`，线上用 `wrangler secret put AUTH_SECRET`）
+- `CORS_ORIGINS`：允许跨源的域名列表（逗号分隔）
+- `PUBLIC_STUN_URLS`：公共 STUN 服务器列表（默认含 Cloudflare 与 Google STUN）
 
-## 架构概览
-
-```mermaid
-flowchart LR
-  User["浏览器 / 手机"] --> Worker["Cloudflare Worker"]
-  Worker -->|"Static Assets"| SPA["React 前端 (build/)"]
-  Worker -->|"/api/*"| D1["Cloudflare D1 (树洞与消息元数据)"]
-  Worker -->|"/uploads/*"| R2["Cloudflare R2 (图片与文件)"]
-  Cron["Cron Trigger (0 * * * *)"] --> Worker
-```
-
-## 默认配额与限制
-
-在 `worker/src/config.ts` 中可按需调整：
-
-| 项目 | 默认值 |
-| --- | --- |
-| 单条文本长度 | 6 KB |
-| 单张图片 / 单个文件 | 5 MB |
-| 单个树洞最大消息数 | 1000 条 |
-| 单个树洞总存储上限 | 100 MB |
-| 单条消息最长保留时间 | 30 天 |
-| 自动清理频率 | 每小时一次（`0 * * * *`） |
-
-## 快速部署到 Cloudflare
-
-1. **安装依赖并构建前端**
-   ```bash
-   npm install
-   npm run build
-   ```
-
-2. **准备 Worker 配置**
-   ```bash
-   cd worker
-   npm install
-   cp wrangler.example.jsonc wrangler.jsonc
-   npx wrangler login
-   ```
-
-3. **创建 D1 数据库与 R2 存储桶**
-   ```bash
-   npx wrangler d1 create kouling-db
-   npx wrangler r2 bucket create kouling-uploads
-   ```
-   将命令返回的 `database_id` 填入 `worker/wrangler.jsonc`，并按需修改 `CORS_ORIGINS` 为你的实际域名。
-
-4. **执行建表迁移并部署**
-   ```bash
-   npm run db:migrate:remote
-   npm run deploy
-   ```
-
-5. **（可选）绑定自定义域名**
-   在 Cloudflare Dashboard → **Workers & Pages** → `kouling` → **Settings** → **Domains & Routes** → 添加自定义域名。
-
-> 详细部署核对清单见 [worker/README.md](./worker/README.md)。
-
-## 本地开发与测试
-
+## 本地构建与测试
 ```bash
 # 1. 构建前端
 npm install
 npm run build
 
-# 2. 初始化 Worker 本地 D1、类型检查与端到端测试
+# 2. Worker 类型检查与本地 workerd E2E 测试
 cd worker
 npm install
-npm run db:migrate:local
 npm run typecheck
 npm test
-
-# 3. 启动本地联调服务
-npm run dev
 ```
 
-如需配合根目录 `npm start`（端口 `3000`）开发前端，可在 `worker/.dev.vars` 中设置：
+## 首次上线步骤
+参见 [worker/README.md](worker/README.md)：创建 D1/R2、配置 `worker/wrangler.jsonc`、执行远程 D1 迁移、设置 `AUTH_SECRET` 密钥后执行 `wrangler deploy`。
 
-```ini
-CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
-```
-
-前端可选环境变量见 [.env.example](./.env.example)。
-
-## 目录结构
-
-```text
-kouling-cf/
-├── public/                 # HTML 模板、图标与背景资源
-├── src/                    # React + TypeScript 前端
-├── docs/                   # Logo 与社交预览图
-└── worker/                 # Cloudflare Worker 后端
-    ├── migrations/         # D1 数据库迁移脚本
-    ├── src/                # API、R2 上传、清理任务
-    ├── test/               # 端到端测试
-    └── wrangler.example.jsonc
-```
-
-## 安全说明
-
-- `kouling` 默认面向**临时中转与公开便捷分享**，不提供账号鉴权或端到端加密。
-- 请勿在未做额外访问控制的情况下，用于存放高度敏感或长期机密的数据。
-- 实际部署请将包含真实 `database_id` 的 `worker/wrangler.jsonc` 保留在本地（已加入 `.gitignore`）。
-
-## License
-
-[MIT](./LICENSE) © 2026 allen2life
+## 开源协议
+MIT License，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。

@@ -3,8 +3,7 @@ node_modules/
 worker/node_modules/
 
 # Build output
-/build
-build.zip
+/dist
 *.map
 
 # Local environment & private Wrangler config

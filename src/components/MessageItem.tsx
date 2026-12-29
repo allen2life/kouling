@@ -1,219 +1,349 @@
-import React, { useEffect, useRef, useState } from 'react';
-import clsx from 'clsx';
-import { Message } from '../types';
-import CodeMirror from '@uiw/react-codemirror';
-import { javascript } from '@codemirror/lang-javascript';
-import { ClockIcon, ChevronDownIcon, ChevronUpIcon, DocumentIcon, DocumentDuplicateIcon } from '@heroicons/react/24/outline';
-import { shortTime, copyTextToClipboard } from '../utils';
+import { useEffect, useRef, useState } from 'react';
+import type { ExpireTier, Message, MessageKind } from '../types';
+import type { P2PManager } from '../p2p/P2PManager';
+import { copyTextToClipboard, formatRemain, formatTime } from '../utils';
+import CodeBlock from './CodeBlock';
+import FileCard from './FileCard';
+import P2PFileCard from './P2PFileCard';
 
-interface MessageItemProps {
-  message: Message;
-  onUpdateExpiration: (messageId: string, expireIn: number) => Promise<void>;
-  onClickExpiration: (messageId: string) => void;
-  currentSelectExpirationMessageId: string;
+const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'`]+)/g;
+const COLLAPSE_CHARS = 100;
+const COLLAPSE_LINES = 6;
+
+function renderLinkedText(text: string) {
+  const parts = text.split(URL_SPLIT_RE);
+  return parts.map((part, i) => {
+    if (part.startsWith('http://') || part.startsWith('https://')) {
+      return (
+        <a
+          key={i}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-primary underline decoration-indigo-300 hover:text-indigo-800 break-all"
+        >
+          {part}
+        </a>
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
 }
 
-const EXPIRATION_OPTIONS = [
-  { label: '2小时', value: 1 },
-  { label: '4小时', value: 2 },
-  { label: '1天', value: 3 },
-  { label: '3天', value: 4 },
-  { label: '7天', value: 5 },
-  { label: '30天', value: 6 },
-];
+interface Props {
+  message: Message;
+  holeId: string;
+  myPeerId: string;
+  nowSec: number;
+  onlinePeers: { peerId: string; tag: string }[];
+  p2p: P2PManager | null;
+  sentFileIds: Set<string>;
+  memoryLimit: number;
+  textTiers: ExpireTier[];
+  fileTiers: ExpireTier[];
+  isExtendOpen: boolean;
+  onToggleExtend: (msgId: number) => void;
+  onExtend: (id: number, key: string, kind: MessageKind) => Promise<void>;
+  onBindPeer: (msgId: number, peerId: string) => Promise<void>;
+  onOpenBurn: (msg: Message) => void;
+  onMarkSent: (fileId: string) => void;
+  onError: (msg: string) => void;
+}
 
-const MessageItem: React.FC<MessageItemProps> = ({ currentSelectExpirationMessageId, message, onUpdateExpiration, onClickExpiration }) => {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [isUpdating, setIsUpdating] = useState(false);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+export default function MessageItem({
+  message,
+  holeId,
+  myPeerId,
+  nowSec,
+  onlinePeers,
+  p2p,
+  sentFileIds,
+  memoryLimit,
+  textTiers,
+  fileTiers,
+  isExtendOpen,
+  onToggleExtend,
+  onExtend,
+  onBindPeer,
+  onOpenBurn,
+  onMarkSent,
+  onError,
+}: Props) {
+  const [expanded, setExpanded] = useState(false);
+  const [extending, setExtending] = useState(false);
   const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-      }
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
-  const copyContent = async () => {
-    const ok = await copyTextToClipboard(message.content);
-    if (!ok) return;
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
+  if (message.kind === 'burn') {
+    const charCount = Number(message.meta?.charCount ?? 0);
+    const neverExpire = message.expireAt === 0 || Boolean(message.meta?.neverExpire);
+    const isMine = Boolean(message.peerId && message.peerId === myPeerId);
+
+    if (message.burned) {
+      return (
+        <article className="bg-gray-100/80 rounded-lg border border-dashed border-gray-300 px-4 py-3 text-xs text-gray-500 flex items-center justify-between transition-all duration-300 opacity-75">
+          <span className="flex items-center gap-2">
+            <span aria-hidden="true">💨</span>
+            <span>
+              该火漆密信已焚毁
+              {message.burnedBy ? `（由 ${message.burnedBy} 拆封）` : ''}
+            </span>
+          </span>
+          <span className="text-xxs text-gray-400">@{formatTime(message.createdAt)}</span>
+        </article>
+      );
     }
-    setCopied(true);
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false);
-      copyTimerRef.current = null;
-    }, 4000);
-  };
 
-  const shouldCollapse = message.type === 'text' && message.content.length > 100;
-  const displayContent = shouldCollapse && !isExpanded
-    ? message.content.slice(0, 100) + '...'
-    : message.content;
+    return (
+      <article className="rounded-xl border border-amber-300/70 bg-gradient-to-br from-[#fdf8ec] via-[#faf0da] to-[#f4e4c1] shadow-sm p-4 transition-all hover:shadow-md">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-full bg-rose-700 text-amber-100 flex items-center justify-center shadow-inner shrink-0 text-lg select-none ring-2 ring-rose-900/20">
+              🔥
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-semibold text-amber-950 text-sm">
+                  {message.senderTag || '匿名信使'} 的火漆密封信
+                </span>
+                {isMine && (
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-900/10 text-amber-900">
+                    我发出的
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-amber-900/70 flex-wrap">
+                <span>@{formatTime(message.createdAt)}</span>
+                <span>·</span>
+                <span>{charCount > 0 ? `约 ${charCount} 字` : '阅后即焚'}</span>
+                <span>·</span>
+                <span className="font-medium text-rose-800">
+                  {neverExpire ? '未读永存 · 拆封即焚' : formatRemain(message.expireAt, nowSec)}
+                </span>
+              </div>
+            </div>
+          </div>
 
-  const handleDoubleClick = () => {
-    if (message.type === 'text' && message.content.length > 100) {
-      setIsExpanded(!isExpanded);
-    }
-  };
-
-  useEffect(() => {
-    setIsModalOpen(currentSelectExpirationMessageId === message.id);
-  }, [currentSelectExpirationMessageId, message.id]);
-
-  const handleClockClick = () => {
-    if (currentSelectExpirationMessageId === message.id) {
-      onClickExpiration('');
-    } else {
-      onClickExpiration(message.id);
-    }
-  };
-
-  const safeFilePath =
-    message.file_path &&
-    message.file_path.startsWith('/uploads/') &&
-    !message.file_path.includes('..') &&
-    !message.file_path.includes('\\')
-      ? message.file_path
-      : undefined;
-
-  const handleUpdateExpiration = async (expireIn: number) => {
-    if (isUpdating) return;
-    try {
-      setIsUpdating(true);
-      await onUpdateExpiration(message.id, expireIn);
-    } catch (err: any) {
-      console.error('更新有效期失败:', err);
-      const errMsg = err?.response?.data?.error || '更新有效期失败，请重试';
-      alert(errMsg);
-    } finally {
-      setIsUpdating(false);
-      onClickExpiration('');
-    }
-  };
-
-
-  return (
-    <div className="bg-white rounded-lg shadow p-4 space-y-2">
-      <div className="flex justify-between text-sm text-gray-500">
-        <span className="text-xxs">
-          @{shortTime(message.created_at)}
-          ({shortTime(message.expire_at)}过期)
-        </span>
-        <div className="flex items-center space-x-2">
           <button
-            onClick={handleClockClick}
-            className="px-2 py-1 bg-gray-100 rounded hover:bg-gray-200 transition-colors"
-            title="延长有效期"
+            type="button"
+            onClick={() => onOpenBurn(message)}
+            className="shrink-0 px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-amber-50 text-xs sm:text-sm font-medium shadow-sm transition-colors"
           >
-            <ClockIcon className="w-4 h-4" />
-          </button>
-
-          {/* 复制图标 */}
-          <button
-            onClick={copyContent}
-            className={clsx(
-              'px-2 py-1 rounded transition-colors',
-              copied ? 'bg-green-600 text-white' : 'bg-gray-100 hover:bg-gray-200'
-            )}
-            title={copied ? '已复制' : '复制内容'}
-          >
-            <DocumentDuplicateIcon className="w-4 h-4" />
+            拆封阅读
           </button>
         </div>
+      </article>
+    );
+  }
+
+  const canCopy = message.kind === 'text' || message.kind === 'code';
+  const tiers = message.kind === 'text' || message.kind === 'code' ? textTiers : fileTiers;
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(message.content);
+    if (!ok) {
+      onError('复制失败，请手动选中复制');
+      return;
+    }
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    setCopied(true);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 3000);
+  };
+
+  const handleSelectTier = async (tierKey: string) => {
+    if (extending) return;
+    setExtending(true);
+    try {
+      await onExtend(message.id, tierKey, message.kind);
+      onToggleExtend(message.id);
+    } catch (err) {
+      onError((err as Error)?.message || '延期失败，请重试');
+    } finally {
+      setExtending(false);
+    }
+  };
+
+  const renderBody = () => {
+    if (message.kind === 'text') {
+      const lines = message.content.split('\n');
+      const shouldCollapse = message.content.length > COLLAPSE_CHARS || lines.length > COLLAPSE_LINES;
+      const preview =
+        shouldCollapse && !expanded
+          ? (lines.length > COLLAPSE_LINES
+              ? lines.slice(0, COLLAPSE_LINES).join('\n').slice(0, COLLAPSE_CHARS)
+              : message.content.slice(0, COLLAPSE_CHARS)) + '...'
+          : message.content;
+
+      return (
+        <div
+          onDoubleClick={() => {
+            if (shouldCollapse) setExpanded((v) => !v);
+          }}
+        >
+          <p className="wh-pre-wrap text-sm sm:text-[15px] leading-relaxed text-gray-800 m-0">
+            {renderLinkedText(preview)}
+          </p>
+          {shouldCollapse && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline font-medium"
+            >
+              {expanded ? (
+                <>
+                  <ChevronUpMini />
+                  <span>收起</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDownMini />
+                  <span>展开（共 {message.content.length} 字）</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (message.kind === 'code') {
+      return <CodeBlock code={message.content} lang={message.meta.lang} />;
+    }
+
+    if (message.kind === 'file') {
+      return <FileCard message={message} holeId={holeId} onError={onError} />;
+    }
+
+    if (p2p) {
+      return (
+        <P2PFileCard
+          message={message}
+          p2p={p2p}
+          myPeerId={myPeerId}
+          onlinePeers={onlinePeers}
+          sentFileIds={sentFileIds}
+          memoryLimit={memoryLimit}
+          onBindPeer={onBindPeer}
+          onMarkSent={onMarkSent}
+          onError={onError}
+        />
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <article className="bg-white rounded-lg shadow-sm border border-gray-200/80 p-3.5 sm:p-4 space-y-2">
+      <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
+        <span className="text-xxs sm:text-xs text-gray-500">
+          @{formatTime(message.createdAt)} ({formatRemain(message.expireAt, nowSec)})
+        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onToggleExtend(message.id)}
+            aria-expanded={isExtendOpen}
+            aria-label="延长有效期"
+            title="延长有效期"
+            className={`px-2 py-1 rounded transition-colors ${
+              isExtendOpen
+                ? 'bg-primary text-white'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+            }`}
+          >
+            <ClockIcon />
+          </button>
+
+          {canCopy && (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              aria-label={copied ? '已复制' : '复制内容'}
+              title={copied ? '已复制' : '复制内容'}
+              className={`px-2 py-1 rounded transition-colors inline-flex items-center gap-1 ${
+                copied
+                  ? 'bg-green-600 text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              {copied ? <CheckIcon /> : <CopyIcon />}
+            </button>
+          )}
+        </div>
       </div>
-      {isModalOpen && (
-        <div id="selectBlock" className="bg-gray-100 shadow-lg py-2 w-full rounded-lg relative">
-          <div className="absolute transform -translate-x-1/2 -top-2" style={{ right: '2.5rem' }}>
-            <div className="w-0 h-0 border-l-8 border-r-8 border-b-8 border-transparent border-b-gray-100"></div>
-          </div>
-          <div className="flex flex-wrap justify-center">
-            {EXPIRATION_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                disabled={isUpdating}
-                className={clsx(
-                  'm-1 px-2 py-1 bg-blue-500 text-white rounded transition-colors',
-                  isUpdating ? 'opacity-50 cursor-not-allowed' : 'hover:bg-blue-600'
-                )}
-                onClick={() => handleUpdateExpiration(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+
+      {isExtendOpen && (
+        <div className="bg-gray-100 rounded-lg px-3 py-2 flex flex-wrap items-center justify-center gap-1.5">
+          <span className="text-xs text-gray-500 mr-1">延长有效期：</span>
+          {tiers.map((tier) => (
+            <button
+              key={tier.key}
+              type="button"
+              disabled={extending}
+              onClick={() => void handleSelectTier(tier.key)}
+              className={`px-2.5 py-1 text-xs rounded bg-primary text-white transition-colors ${
+                extending ? 'opacity-50 cursor-not-allowed' : 'hover:bg-opacity-90'
+              }`}
+            >
+              +{tier.label}
+            </button>
+          ))}
         </div>
       )}
 
-      <div className="mt-2">
-        {message.type === 'code' ? (
-          <CodeMirror
-            value={message.content}
-            height="auto"
-            extensions={[javascript()]}
-            editable={false}
-          />
-        ) : message.type === 'image' ? (
-          safeFilePath ? (
-            <img
-              src={safeFilePath}
-              alt="消息图片"
-              className="max-h-[200px] w-auto object-contain rounded cursor-pointer hover:opacity-90 transition-opacity"
-              onClick={() => window.open(safeFilePath, '_blank', 'noopener,noreferrer')}
-            />
-          ) : (
-            <span className="text-red-500 text-sm">图片地址无效</span>
-          )
-        ) : message.type === 'file' ? (
-          safeFilePath ? (
-            <a
-              href={safeFilePath}
-              download={message.content}
-              rel="noopener noreferrer"
-              className="flex items-center space-x-2 p-2 bg-gray-50 rounded hover:bg-gray-100"
-            >
-              <DocumentIcon className="w-5 h-5 text-gray-500" />
-              <span className="text-primary">{message.content}</span>
-            </a>
-          ) : (
-            <span className="text-red-500 text-sm">文件地址无效</span>
-          )
-        ) : (
-          <div onDoubleClick={handleDoubleClick}>
-            <p className="whitespace-pre-wrap">{displayContent}</p>
-            {shouldCollapse && (
-              <button
-                onClick={() => setIsExpanded(!isExpanded)}
-                className="mt-2 text-primary hover:underline flex items-center"
-              >
-                {isExpanded ? (
-                  <>
-                    <ChevronUpIcon className="w-4 h-4 mr-1" />
-                    收起
-                  </>
-                ) : (
-                  <>
-                    <ChevronDownIcon className="w-4 h-4 mr-1" />
-                    展开
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-      {/* {isModalOpen && (
-        <ExpirationModal
-          onClose={() => setIsModalOpen(false)}
-          onSelect={handleUpdateExpiration}
-        />
-      )} */}
-    </div>
+      <div className="pt-0.5">{renderBody()}</div>
+    </article>
   );
-};
+}
 
-export default MessageItem; 
+function ClockIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="12 7 12 12 15.5 14" />
+    </svg>
+  );
+}
+
+function CopyIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4" aria-hidden="true">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4" aria-hidden="true">
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  );
+}
+
+function ChevronDownMini() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5" aria-hidden="true">
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  );
+}
+
+function ChevronUpMini() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5" aria-hidden="true">
+      <polyline points="18 15 12 9 6 15" />
+    </svg>
+  );
+}

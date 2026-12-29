@@ -1,0 +1,458 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  loadBurnSkinPref,
+  loadBurnSoundPref,
+  saveBurnSkinPref,
+  saveBurnSoundPref,
+  type BurnSkin,
+} from '../burn/burnAudio';
+import BurnRevealOverlay from '../burn/BurnRevealOverlay';
+import InkDissolveCanvas from '../burn/InkDissolveCanvas';
+import Modal from '../components/Modal';
+import { useHoleSession } from '../context/HoleSessionContext';
+import type { Message } from '../types';
+
+const AUTO_SEND_MS = 2800;
+
+export default function BurnSanctuary() {
+  const {
+    holeId,
+    pwdKnown,
+    myPeerId,
+    messages,
+    onlineCount,
+    wsConnected,
+    sendBurnMessage,
+    openBurnMessage,
+    lastBurnNotice,
+    clearLastBurnNotice,
+    showError,
+    notice,
+    setNotice,
+  } = useHoleSession();
+
+  const [skin, setSkin] = useState<BurnSkin>(() => loadBurnSkinPref());
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadBurnSoundPref());
+  const [autoSend, setAutoSend] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [dissolveText, setDissolveText] = useState<string | null>(null);
+  const [dissolveRunId, setDissolveRunId] = useState(0);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [confirmSelfOpen, setConfirmSelfOpen] = useState<Message | null>(null);
+  const [revealed, setRevealed] = useState<{ text: string; senderTag: string } | null>(null);
+  const [vpHeight, setVpHeight] = useState<number | null>(null);
+
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = useRef(false);
+  const autoTimerRef = useRef<number | null>(null);
+
+  const unreadBurns = messages.filter((m) => m.kind === 'burn' && !m.burned);
+
+  const toggleSkin = () => {
+    const next: BurnSkin = skin === 'parchment' ? 'midnight' : 'parchment';
+    setSkin(next);
+    saveBurnSkinPref(next);
+  };
+
+  const toggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    saveBurnSoundPref(next);
+  };
+
+  // 移动端 visualViewport 避让软键盘
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => setVpHeight(Math.round(vv.height));
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    return () => {
+      vv.removeEventListener('resize', sync);
+      vv.removeEventListener('scroll', sync);
+    };
+  }, []);
+
+  const clearAutoTimer = useCallback(() => {
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearAutoTimer(), [clearAutoTimer]);
+
+  const handleSend = useCallback(async () => {
+    const text = draft.trim();
+    if (!text || sending || dissolveText) return;
+    clearAutoTimer();
+    const byteLen = new TextEncoder().encode(text).byteLength;
+    if (byteLen > 6 * 1024) {
+      showError('密信内容超过 6KB 上限，请精简后再试');
+      return;
+    }
+
+    setSending(true);
+    try {
+      await sendBurnMessage(text, 'never');
+      setDraft('');
+      setDissolveText(text);
+      setDissolveRunId((n) => n + 1);
+    } catch (err) {
+      showError((err as Error)?.message || '密信发送失败');
+    } finally {
+      setSending(false);
+    }
+  }, [draft, sending, dissolveText, clearAutoTimer, sendBurnMessage, showError]);
+
+  const scheduleAutoSend = useCallback(() => {
+    clearAutoTimer();
+    if (!autoSend || isComposingRef.current) return;
+    autoTimerRef.current = window.setTimeout(() => {
+      void handleSend();
+    }, AUTO_SEND_MS);
+  }, [autoSend, clearAutoTimer, handleSend]);
+
+  useEffect(() => {
+    if (!autoSend) {
+      clearAutoTimer();
+      return;
+    }
+    if (draft.trim() && !isComposingRef.current && !revealed && !dissolveText) {
+      scheduleAutoSend();
+    }
+  }, [autoSend, draft, revealed, dissolveText, clearAutoTimer, scheduleAutoSend]);
+
+  // 桌面端直接打字即聚焦输入框（不劫持组合键）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (revealed || queueOpen || confirmSelfOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape' || e.key === 'Tab') return;
+      const el = inputRef.current;
+      if (!el || document.activeElement === el) return;
+      if (e.key.length === 1 || e.key === 'Process' || e.key === 'Backspace') {
+        el.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [revealed, queueOpen, confirmSelfOpen]);
+
+  const doOpenBurn = useCallback(
+    async (msg: Message) => {
+      setConfirmSelfOpen(null);
+      setQueueOpen(false);
+      clearLastBurnNotice();
+      try {
+        const res = await openBurnMessage(msg.id);
+        setRevealed({ text: res.content, senderTag: res.senderTag });
+      } catch (err) {
+        showError((err as Error)?.message || '拆封失败，可能已被焚毁');
+      }
+    },
+    [openBurnMessage, clearLastBurnNotice, showError],
+  );
+
+  const requestOpenBurn = (msg: Message) => {
+    if (msg.peerId && msg.peerId === myPeerId) {
+      setConfirmSelfOpen(msg);
+      return;
+    }
+    void doOpenBurn(msg);
+  };
+
+  const isParchment = skin === 'parchment';
+  const inkColor = isParchment ? '#241f19' : '#f1e7d0';
+
+  return (
+    <div
+      className={`fixed inset-0 flex flex-col overflow-hidden transition-colors duration-500 ${
+        isParchment
+          ? 'bg-gradient-to-br from-[#f8f1e1] via-[#f2e6cb] to-[#e7d6b0] text-[#241f19]'
+          : 'bg-gradient-to-br from-[#0c1020] via-[#13172b] to-[#1a1528] text-[#f1e7d0]'
+      }`}
+      style={vpHeight ? { height: `${vpHeight}px` } : undefined}
+    >
+      {/* 极简低调顶部工具栏 */}
+      <header className="relative z-20 shrink-0 px-4 sm:px-6 py-3 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link
+            to={`/hole/${encodeURIComponent(holeId)}`}
+            className={`px-3 py-1.5 rounded-full border transition-colors shrink-0 ${
+              isParchment
+                ? 'border-amber-900/20 bg-white/40 hover:bg-white/70 text-amber-950'
+                : 'border-amber-100/15 bg-white/5 hover:bg-white/10 text-amber-50'
+            }`}
+          >
+            ← 返回树洞
+          </Link>
+          <span className="font-mono opacity-65 truncate hidden sm:inline">
+            {pwdKnown || holeId.slice(0, 8)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${
+              isParchment ? 'bg-amber-900/10 text-amber-900' : 'bg-white/5 text-amber-100/80'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                wsConnected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
+              }`}
+            />
+            {onlineCount} 人在线
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setQueueOpen(true)}
+            className={`px-2.5 py-1.5 rounded-full border transition-colors ${
+              unreadBurns.length > 0
+                ? isParchment
+                  ? 'border-rose-700/40 bg-rose-700 text-amber-50'
+                  : 'border-rose-400/50 bg-rose-600/80 text-white'
+                : isParchment
+                  ? 'border-amber-900/20 bg-white/40 text-amber-900'
+                  : 'border-white/15 bg-white/5 text-amber-100/80'
+            }`}
+            title="未拆封密信队列"
+          >
+            🔥 {unreadBurns.length}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleSkin}
+            className={`px-2.5 py-1.5 rounded-full border transition-colors ${
+              isParchment
+                ? 'border-amber-900/20 bg-white/40 hover:bg-white/70'
+                : 'border-white/15 bg-white/5 hover:bg-white/10'
+            }`}
+            title="切换皮肤"
+          >
+            {isParchment ? '🌙 星夜' : '📜 羊皮'}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleSound}
+            className={`px-2.5 py-1.5 rounded-full border transition-colors ${
+              isParchment
+                ? 'border-amber-900/20 bg-white/40 hover:bg-white/70'
+                : 'border-white/15 bg-white/5 hover:bg-white/10'
+            }`}
+            title={soundEnabled ? '关闭音效' : '开启音效'}
+          >
+            {soundEnabled ? '🔊' : '🔇'}
+          </button>
+        </div>
+      </header>
+
+      {/* 错误/提示条 */}
+      {notice && (
+        <div className="relative z-30 mx-auto max-w-md px-4 pt-1">
+          <div
+            className={`rounded-full px-4 py-1.5 text-xs flex items-center gap-2 shadow-sm ${
+              notice.tone === 'error'
+                ? 'bg-rose-600 text-white'
+                : 'bg-amber-500/20 border border-amber-300/30'
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button type="button" onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100">
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 收到新密信微光提示 */}
+      {lastBurnNotice && !revealed && (
+        <div className="relative z-20 mx-auto mt-2 px-4">
+          <button
+            type="button"
+            onClick={() => {
+              const found = unreadBurns.find((m) => m.id === lastBurnNotice.id);
+              if (found) requestOpenBurn(found);
+              else setQueueOpen(true);
+            }}
+            className={`px-4 py-2 rounded-full text-xs font-medium shadow-lg border animate-pulse transition-transform hover:scale-105 ${
+              isParchment
+                ? 'bg-rose-700 text-amber-50 border-rose-900/20'
+                : 'bg-amber-500/20 text-amber-100 border-amber-300/40 backdrop-blur-sm'
+            }`}
+          >
+            ✨ 收到一封来自 {lastBurnNotice.senderTag} 的未拆封密信，点击拆封
+          </button>
+        </div>
+      )}
+
+      {/* 中央零干扰书写画布 */}
+      <main
+        className="relative flex-1 min-h-0 flex flex-col items-center justify-center px-6 sm:px-12"
+        onClick={() => {
+          if (!revealed && !queueOpen && !confirmSelfOpen) {
+            inputRef.current?.focus();
+          }
+        }}
+      >
+        {dissolveText ? (
+          <InkDissolveCanvas
+            text={dissolveText}
+            runId={dissolveRunId}
+            inkColor={inkColor}
+            soundEnabled={soundEnabled}
+            className="w-full h-[60vh]"
+            onComplete={() => setDissolveText(null)}
+          />
+        ) : !revealed ? (
+          <div className="w-full max-w-3xl flex flex-col items-center gap-4">
+            <textarea
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                if (!e.target.value.trim()) clearAutoTimer();
+              }}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+                clearAutoTimer();
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+                if (draft.trim()) scheduleAutoSend();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              rows={4}
+              placeholder="在此写下焚语…（未读永存，拆封即焚）"
+              aria-label="焚语秘境输入框"
+              className={`w-full resize-none bg-transparent border-0 outline-none text-center text-2xl sm:text-3xl leading-relaxed tracking-wide placeholder:opacity-35 ${
+                isParchment ? 'text-[#241f19] caret-amber-900' : 'text-[#f1e7d0] caret-amber-200'
+              }`}
+              style={{
+                fontFamily:
+                  '"LXGW WenKai", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", serif',
+              }}
+            />
+          </div>
+        ) : null}
+      </main>
+
+      {/* 底部极简控制条 */}
+      {!revealed && (
+        <footer className="relative z-20 shrink-0 px-4 pb-5 pt-2 flex flex-wrap items-center justify-center gap-3 text-xs wh-safe-bottom">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer opacity-75 hover:opacity-100 select-none">
+            <input
+              type="checkbox"
+              checked={autoSend}
+              onChange={(e) => setAutoSend(e.target.checked)}
+              className="rounded accent-rose-600"
+            />
+            <span>停顿 2.8 秒自动发送</span>
+          </label>
+
+          <button
+            type="button"
+            disabled={sending || !draft.trim() || Boolean(dissolveText)}
+            onClick={() => void handleSend()}
+            className={`px-5 py-2 rounded-full font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              isParchment
+                ? 'bg-amber-900 text-amber-50 hover:bg-amber-950'
+                : 'bg-amber-200 text-slate-950 hover:bg-amber-100'
+            }`}
+          >
+            {sending ? '封印中…' : '🔥 化屑送出（Enter）'}
+          </button>
+        </footer>
+      )}
+
+      {/* 逐字浮现 + 倒计时 + 墨屑消散阅读浮层 */}
+      {revealed && (
+        <BurnRevealOverlay
+          text={revealed.text}
+          senderTag={revealed.senderTag}
+          skin={skin}
+          soundEnabled={soundEnabled}
+          mode="full"
+          onFinished={() => setRevealed(null)}
+        />
+      )}
+
+      {/* 未读焚语队列弹窗 */}
+      {queueOpen && (
+        <Modal title={`未拆封密信（${unreadBurns.length}）`} onClose={() => setQueueOpen(false)}>
+          {unreadBurns.length === 0 ? (
+            <p className="text-sm text-gray-500 py-6 text-center">当前没有未拆封的阅后即焚消息。</p>
+          ) : (
+            <div className="space-y-2.5 max-h-[55vh] overflow-y-auto">
+              {unreadBurns.map((msg) => {
+                const isMine = Boolean(msg.peerId && msg.peerId === myPeerId);
+                const charCount = Number(msg.meta?.charCount ?? 0);
+                return (
+                  <div
+                    key={msg.id}
+                    className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-amber-950 truncate">
+                        {msg.senderTag || '匿名信使'}
+                        {isMine && <span className="ml-1.5 text-[11px] text-amber-700">（我）</span>}
+                      </div>
+                      <div className="text-xs text-amber-900/65">
+                        {charCount > 0 ? `约 ${charCount} 字` : '密信'} ·{' '}
+                        {msg.expireAt === 0 ? '未读永存' : '限时兜底'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => requestOpenBurn(msg)}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-medium"
+                    >
+                      拆封
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* 发件人防误触二次确认 */}
+      {confirmSelfOpen && (
+        <Modal title="确认拆封自己发出的密信？" onClose={() => setConfirmSelfOpen(null)}>
+          <p className="text-sm text-gray-700 leading-relaxed">
+            这是你自己发出的阅后即焚消息，拆封后对方将无法查看，确定拆封吗？
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmSelfOpen(null)}
+              className="px-4 py-2 rounded-lg bg-gray-100 text-gray-700 text-sm hover:bg-gray-200"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void doOpenBurn(confirmSelfOpen)}
+              className="px-4 py-2 rounded-lg bg-rose-700 text-white text-sm font-medium hover:bg-rose-800"
+            >
+              确定拆封
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

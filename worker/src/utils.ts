@@ -1,10 +1,55 @@
-const PWD_PART_RE = /^[\u4e00-\u9fa5a-zA-Z0-9_]{0,6}$/;
-const UNSAFE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f/\\]+/g;
-const PWD_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
-const textEncoder = new TextEncoder();
+import {
+  DEFAULT_FILE_MAX_BYTES,
+  DEFAULT_GLOBAL_QUOTA_BYTES,
+  DEFAULT_HOLE_QUOTA_BYTES,
+  DEFAULT_MAX_TEXT_LEN,
+  DEFAULT_MEMORY_RECEIVE_LIMIT,
+  DEFAULT_PUBLIC_STUN_URLS,
+} from './config';
+import type { Env, RuntimeConfig } from './types';
 
-export function generateId(): string {
-  const bytes = new Uint8Array(12);
+const PWD_PATTERN = /^[\u4e00-\u9fa5A-Za-z0-9_]{0,6}\.[\u4e00-\u9fa5A-Za-z0-9_]{0,6}\.[\u4e00-\u9fa5A-Za-z0-9_]{0,6}$/;
+const PEER_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const UUID_V4_LIKE_LEN = 36;
+
+export function isValidPwd(pwd: string): boolean {
+  return pwd !== '..' && PWD_PATTERN.test(pwd);
+}
+
+export function cleanPeerId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const peerId = raw.trim();
+  if (!peerId || peerId.length > 64 || !PEER_ID_PATTERN.test(peerId)) {
+    return '';
+  }
+  return peerId;
+}
+
+export function isStrictPeerId(peerId: string): boolean {
+  return peerId.length === UUID_V4_LIKE_LEN && PEER_ID_PATTERN.test(peerId);
+}
+
+export function cleanTag(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw : '';
+  const chars = Array.from(s);
+  const sliced = chars.slice(0, 32).join('');
+  return sliced.trim() ? sliced : '同学';
+}
+
+export function cleanDisplayName(raw: string, maxChars = 255): string {
+  const normalized = raw.replace(/\\/g, '/');
+  const lastSlash = normalized.lastIndexOf('/');
+  const base = lastSlash >= 0 ? normalized.slice(lastSlash + 1) : normalized;
+  const cleaned = base.replace(/[\r\n\0]/g, '');
+  const trimmed = Array.from(cleaned).slice(0, maxChars).join('').trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') {
+    return '';
+  }
+  return trimmed;
+}
+
+export function randomHex(bytesLen = 16): string {
+  const bytes = new Uint8Array(bytesLen);
   crypto.getRandomValues(bytes);
   let out = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -13,144 +58,58 @@ export function generateId(): string {
   return out;
 }
 
-function randomBelow(max: number): number {
-  const limit = Math.floor(256 / max) * max;
-  const buf = new Uint8Array(1);
-  while (true) {
-    crypto.getRandomValues(buf);
-    if (buf[0] < limit) {
-      return buf[0] % max;
-    }
-  }
+export function getUtf8ByteLength(str: string): number {
+  return new TextEncoder().encode(str).byteLength;
 }
 
-export function generatePwd(): string {
-  const parts: string[] = [];
-  for (let i = 0; i < 3; i++) {
-    const len = 2 + randomBelow(3); // 2~4 位
-    let part = '';
-    for (let j = 0; j < len; j++) {
-      part += PWD_ALPHABET[randomBelow(PWD_ALPHABET.length)];
-    }
-    parts.push(part);
-  }
-  return parts.join('.');
+export function countChars(str: string): number {
+  return Array.from(str).length;
 }
 
-export function isValidPwd(pwd: unknown): pwd is string {
-  if (typeof pwd !== 'string' || !pwd || pwd === '..') {
-    return false;
-  }
-  const parts = pwd.split('.');
-  if (parts.length !== 3) {
-    return false;
-  }
-  return parts.every((part) => PWD_PART_RE.test(part));
-}
-
-export function isSafePathSegment(value: unknown): value is string {
-  if (typeof value !== 'string' || !value) {
-    return false;
-  }
-  if (value === '.' || value === '..' || value.includes('..')) {
-    return false;
-  }
-  return !value.includes('/') && !value.includes('\\') && !value.includes('\0');
-}
-
-export function sanitizeDisplayFilename(filename: string): string {
-  const normalized = filename.replace(/\\/g, '/');
-  const idx = normalized.lastIndexOf('/');
-  const base = idx >= 0 ? normalized.slice(idx + 1) : normalized;
-  return base.replace(UNSAFE_FILENAME_CHARS_RE, '_').trim();
-}
-
-export function extractExtension(filename: string): string {
-  const dotIndex = filename.lastIndexOf('.');
-  if (dotIndex < 0) {
-    return '';
-  }
-  return filename.slice(dotIndex + 1).trim().toLowerCase();
-}
-
-export function getUnixStamp(): number {
+export function nowUnixSec(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-export function calExpireIn(ex: number): number {
-  switch (ex) {
-    case 1:
-      return 7200; // 2小时
-    case 2:
-      return 14400; // 4小时
-    case 3:
-      return 86400; // 1天
-    case 4:
-      return 259200; // 3天
-    case 5:
-      return 604800; // 7天
-    case 6:
-      return 2592000; // 30天
-    default:
-      return 7200; // 默认2小时
-  }
+export function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.floor(n);
 }
 
-export function parseIntStrict(value: unknown, defaultValue: number | null = null): number | null {
-  if (value === undefined || value === null) {
-    return defaultValue;
-  }
-  if (typeof value === 'boolean') {
-    return null;
-  }
-  if (typeof value === 'number') {
-    return Number.isInteger(value) && Number.isSafeInteger(value) ? value : null;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!/^[+-]?\d+$/.test(trimmed)) {
-      return null;
-    }
-    const parsed = Number(trimmed);
-    return Number.isSafeInteger(parsed) ? parsed : null;
-  }
-  return null;
+export function getRuntimeConfig(env: Env): RuntimeConfig {
+  const stunRaw = (env.PUBLIC_STUN_URLS ?? '').trim();
+  const stunUrls = stunRaw
+    ? stunRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : DEFAULT_PUBLIC_STUN_URLS;
+
+  return {
+    fileMaxBytes: parsePositiveInt(env.FILE_MAX_BYTES, DEFAULT_FILE_MAX_BYTES),
+    holeQuotaBytes: parsePositiveInt(env.HOLE_QUOTA_BYTES, DEFAULT_HOLE_QUOTA_BYTES),
+    globalQuotaBytes: parsePositiveInt(env.GLOBAL_QUOTA_BYTES, DEFAULT_GLOBAL_QUOTA_BYTES),
+    memoryReceiveLimit: parsePositiveInt(env.MEMORY_RECEIVE_LIMIT, DEFAULT_MEMORY_RECEIVE_LIMIT),
+    maxTextLen: parsePositiveInt(env.MAX_TEXT_LEN, DEFAULT_MAX_TEXT_LEN),
+    stunUrls,
+  };
 }
 
-export function getUtf8ByteLength(text: string): number {
-  return textEncoder.encode(text).byteLength;
+export function formatMB(bytes: number): number {
+  const mb = Math.floor(bytes / (1024 * 1024));
+  return mb > 0 ? mb : 1;
 }
 
-export function encodeRFC5987(str: string): string {
-  return encodeURIComponent(str).replace(
-    /[!'()*]/g,
-    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
-  );
+export function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+    },
+  });
 }
 
-export function buildAttachmentDisposition(filename: string): string {
-  const safe = sanitizeDisplayFilename(filename) || 'download';
-  const asciiFallback = safe
-    .replace(/[^\x20-\x7e]/g, '_')
-    .replace(/["\\;]/g, '_')
-    .trim() || 'download';
-  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeRFC5987(safe)}`;
-}
-
-export function normalizeUploadRelPath(storedPath: string): string | null {
-  if (!storedPath || storedPath.includes('\0') || storedPath.includes('\\')) {
-    return null;
-  }
-  let rel = storedPath.replace(/^\/+/, '');
-  if (rel.startsWith('uploads/')) {
-    rel = rel.slice('uploads/'.length);
-  }
-  if (!rel) {
-    return null;
-  }
-  const segments = rel.split('/');
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..' || seg.includes('..'))) {
-    return null;
-  }
-  return rel;
+export function jsonError(message: string, status = 400): Response {
+  return jsonResponse({ error: message }, status);
 }
