@@ -477,21 +477,16 @@ export default function Room() {
             <Link to="/" className="flex items-center shrink-0" title="返回首页">
               <img src="/logo.png" alt="口令树洞" className="h-8 w-8" />
             </Link>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div className="min-w-0 leading-tight">
-                <div className="font-semibold text-gray-800 text-sm sm:text-base truncate">
-                  私密树洞 · <span className="font-mono text-primary">{shortHash}</span>
-                </div>
-                <div className="text-[10px] sm:text-[11px] text-gray-500 truncate">
-                  群聊号 · 非个人口令
-                </div>
-              </div>
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="font-mono font-semibold text-gray-800 text-sm sm:text-base truncate">
+                {shortHash}
+              </span>
               <button
                 type="button"
                 onClick={() => void openQr()}
                 disabled={!roomTokenKnown}
                 className="p-1.5 text-gray-500 hover:text-primary hover:bg-gray-100 rounded-lg disabled:opacity-40 transition-colors shrink-0"
-                title="查看树洞分享二维码（不含明文口令）"
+                title="查看树洞二维码并复制分享链接"
                 aria-label="查看二维码"
               >
                 <QrCodeIcon />
@@ -1024,12 +1019,9 @@ export default function Room() {
                 </div>
               )}
               <div className="mt-3 text-sm font-medium text-gray-800">
-                私密树洞 · <span className="font-mono text-primary">{shortHash}</span>
+                树洞：<span className="font-mono text-primary">{shortHash}</span>
               </div>
-              <p className="mt-1 text-[11px] text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2 py-1 text-center leading-relaxed">
-                群聊号 · 非龙族个人同步口令；分享链接不含明文口令，仅含哈希凭证。
-              </p>
-              <div className={`mt-1.5 text-xs font-medium ${qrCopied ? 'text-green-600' : 'text-gray-500'}`}>
+              <div className={`mt-1 text-xs font-medium ${qrCopied ? 'text-green-600' : 'text-gray-500'}`}>
                 {qrCopied ? '已复制分享链接 ✓' : '点击二维码复制分享链接，或扫码进入树洞'}
               </div>
             </button>

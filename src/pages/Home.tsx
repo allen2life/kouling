@@ -61,7 +61,7 @@ export default function Home() {
               <span className="text-xs font-semibold">kouling.loongclan.xyz</span>
             </span>
           </div>
-          <div className="text-sm sm:text-base text-gray-700">私密树洞口令 · 群聊号</div>
+          <div className="text-sm sm:text-base text-gray-700">一个口令，传送信息</div>
         </div>
       </header>
 
@@ -97,20 +97,20 @@ export default function Home() {
 
           {/* 右下角毛玻璃口令输入区 */}
           <div className="absolute bottom-4 sm:bottom-[46px] left-3 right-3 sm:left-auto sm:right-4 flex justify-center sm:justify-end">
-            <div className="bg-white/92 backdrop-blur-sm p-4 rounded-lg shadow-lg w-full max-w-[360px]">
-              <form onSubmit={handleSubmit} className="space-y-3">
+            <div className="bg-white/90 backdrop-blur-sm p-4 rounded-lg shadow-lg w-full max-w-[332px]">
+              <form onSubmit={handleSubmit} className="space-y-3.5">
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label htmlFor="inputX" className="text-sm font-medium text-gray-700 flex items-center gap-1">
-                      <span className="text-xl leading-none" aria-hidden="true">
+                      <span className="text-2xl leading-none" aria-hidden="true">
                         🔑
                       </span>
-                      <span>输入私密树洞口令：</span>
+                      <span>请输入口令：</span>
                     </label>
                     <button
                       type="button"
                       onClick={handleRandom}
-                      title="随机生成一组三段树洞口令"
+                      title="随机生成一组三段口令"
                       className="text-xs px-2 py-1 rounded bg-gray-100/90 hover:bg-gray-200 text-gray-600 hover:text-gray-800 transition-colors"
                     >
                       🎲 随机
@@ -130,14 +130,11 @@ export default function Home() {
                     autoFocus
                   />
 
-                  <p className="text-center text-xxs text-gray-600 mt-2 leading-relaxed">
-                    每段 1~8 个字符（不含半角点号 .），输入错误会直接进入一个新的空树洞。
-                  </p>
-                  <p className="text-center text-xxs text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2 py-1 mt-1.5 leading-relaxed">
-                    这是私密树洞口令（类似群聊号，供多人共用进入同一临时房间），不是龙族个人同步口令，请勿混用。
+                  <p className="text-center text-xxs text-gray-500 mt-1.5">
+                    X,Y,Z 各由 1~8 个字符组成（不含 .）
                   </p>
                   {error && (
-                    <p className="text-red-500 text-xs mt-1.5 text-center" role="alert">
+                    <p className="text-red-500 text-xs mt-1 text-center" role="alert">
                       {error}
                     </p>
                   )}
@@ -150,7 +147,7 @@ export default function Home() {
                 >
                   <span className="flex items-center justify-center gap-1.5">
                     <SignalIcon />
-                    <span>{busy ? '验证中...' : '进入树洞'}</span>
+                    <span>{busy ? '发送中...' : '发送'}</span>
                   </span>
                 </button>
               </form>

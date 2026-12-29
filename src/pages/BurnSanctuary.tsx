@@ -274,12 +274,9 @@ export default function BurnSanctuary() {
           >
             ← 返回树洞
           </Link>
-          <div className="min-w-0 hidden sm:flex flex-col leading-tight opacity-75">
-            <span className="truncate">
-              私密树洞 · <span className="font-mono">{formatShortHash(holeId)}</span>
-            </span>
-            <span className="text-[10px] opacity-80 truncate">群聊号 · 非个人口令</span>
-          </div>
+          <span className="font-mono opacity-65 truncate hidden sm:inline">
+            {formatShortHash(holeId)}
+          </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

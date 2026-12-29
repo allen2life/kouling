@@ -5,9 +5,6 @@ export default function Footer() {
   return (
     <footer className="w-full py-4 px-4 bg-white/80 border-t border-gray-200">
       <div className="max-w-7xl mx-auto text-center text-sm text-gray-500">
-        <p className="text-xs text-gray-500 mb-1">
-          私密树洞口令（群聊号），非龙族个人同步口令；明文口令绝不离开浏览器。
-        </p>
         <p>
           © {new Date().getFullYear()} {SITE_NAME} · kouling.loongclan.xyz ·{' '}
           <a

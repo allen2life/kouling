@@ -684,23 +684,22 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
             className="relative bg-cover bg-center rounded-lg shadow-xl w-full max-w-[900px] min-h-[480px] flex items-center justify-center p-4 overflow-hidden"
             style={{ backgroundImage: 'url(/background.jpg)' }}
           >
-            <div className="bg-white/92 backdrop-blur-sm p-6 rounded-lg shadow-lg w-full max-w-[380px]">
-              <h1 className="text-base font-bold text-gray-800 mb-0.5">
-                私密树洞 · <span className="font-mono text-primary text-sm">{formatShortHash(holeId)}</span>
+            <div className="bg-white/92 backdrop-blur-sm p-6 rounded-lg shadow-lg w-full max-w-[360px]">
+              <h1 className="text-base font-bold text-gray-800 mb-1">
+                进入树洞 <span className="font-mono text-primary text-sm">{formatShortHash(holeId)}</span>
               </h1>
-              <p className="text-xxs text-gray-500">群聊号 · 非龙族个人同步口令</p>
               {authState === 'loading' ? (
-                <p className="mt-4 text-sm text-gray-500">正在验证树洞凭证…</p>
+                <p className="mt-4 text-sm text-gray-500">正在打开树洞…</p>
               ) : (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     void submitManualPwd();
                   }}
-                  className="mt-3 space-y-3.5"
+                  className="mt-3 space-y-4"
                 >
                   <p className="text-xs text-gray-600 leading-relaxed">
-                    为保护树洞隐私，凭链接直接访问需验证对应的三段私密树洞口令（明文不会离开浏览器）：
+                    请输入对应的三段口令进入该树洞：
                   </p>
                   <PasswordBoxes
                     variant="classic"
@@ -712,8 +711,8 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                     onSubmit={() => void submitManualPwd()}
                     autoFocus
                   />
-                  <p className="text-center text-xxs text-amber-800 bg-amber-50 border border-amber-200/80 rounded px-2 py-1 leading-relaxed">
-                    这是私密树洞口令（类似群聊号），不是龙族个人同步口令，请勿混用。
+                  <p className="text-center text-xxs text-gray-500">
+                    X,Y,Z 各由 1~8 个字符组成（不含 .）
                   </p>
                   {authError && (
                     <p className="text-red-500 text-xs text-center" role="alert">
@@ -725,7 +724,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                     disabled={authBusy}
                     className="w-full py-2 px-4 bg-primary text-white rounded hover:bg-opacity-90 disabled:opacity-60 text-sm font-medium transition-colors"
                   >
-                    {authBusy ? '验证中…' : '验证并进入'}
+                    {authBusy ? '进入中…' : '进入树洞'}
                   </button>
                 </form>
               )}
