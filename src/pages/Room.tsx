@@ -69,16 +69,20 @@ export default function Room() {
   const [activeExtendMsgId, setActiveExtendMsgId] = useState<number | null>(null);
 
   // 输入区与分栏状态
-  const [inputKind, setInputKind] = useState<'text' | 'code' | 'burn'>('text');
+  const [inputKind, setInputKind] = useState<'text' | 'code'>('text');
   const [codeLang, setCodeLang] = useState('cpp');
   const [codeLineWrap, setCodeLineWrap] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : true,
   );
   const [draft, setDraft] = useState('');
   const [textExpire, setTextExpire] = useState('2h');
-  const [burnExpire, setBurnExpire] = useState('never');
   const [fileExpire, setFileExpire] = useState('2h');
   const [sending, setSending] = useState(false);
+  const [burnMenuOpen, setBurnMenuOpen] = useState(false);
+  const burnLongPressTimerRef = useRef<number | null>(null);
+  const burnLongPressFiredRef = useRef(false);
+  const burnMenuRef = useRef<HTMLDivElement | null>(null);
+  const burnBtnRef = useRef<HTMLButtonElement | null>(null);
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [inputAreaHeight, setInputAreaHeight] = useState(DEFAULT_INPUT_HEIGHT);
   const userInputHeightRef = useRef(DEFAULT_INPUT_HEIGHT);
@@ -109,8 +113,28 @@ export default function Room() {
   useEffect(() => {
     return () => {
       if (qrCopyTimerRef.current !== null) window.clearTimeout(qrCopyTimerRef.current);
+      if (burnLongPressTimerRef.current !== null) window.clearTimeout(burnLongPressTimerRef.current);
     };
   }, []);
+
+  // 点击空白处或按 Esc 关闭火漆期限菜单
+  useEffect(() => {
+    if (!burnMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (burnMenuRef.current?.contains(target) || burnBtnRef.current?.contains(target)) return;
+      setBurnMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBurnMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [burnMenuOpen]);
 
   // 全屏编辑时监听 Esc 与移动端 visualViewport
   useEffect(() => {
@@ -234,33 +258,44 @@ export default function Room() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  // 发送文字 / 代码 / 阅后即焚
+  // 发送阅后即焚（默认未读永存，也可通过长按/右键菜单选择兜底期限）
+  const sendBurnNow = async (expireKey = 'never') => {
+    const content = draft;
+    if (!content.trim() || sending || imageUploading || inputKind !== 'text') return;
+    setBurnMenuOpen(false);
+    const byteLen = new TextEncoder().encode(content).byteLength;
+    if (byteLen > config.maxBurnBytes) {
+      showError(`阅后即焚消息超过 ${Math.floor(config.maxBurnBytes / 1024)}KB 上限`);
+      return;
+    }
+    setSending(true);
+    try {
+      await sendBurnMessage(content, expireKey);
+      setSendDissolveText(content.trim());
+      setSendDissolveRunId((n) => n + 1);
+      setDraft('');
+      if (composerExpanded) setComposerExpanded(false);
+      nearBottomRef.current = true;
+    } catch (err) {
+      showError((err as Error)?.message || '发送密信失败');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const canSendBurn = inputKind === 'text' && Boolean(draft.trim()) && !sending && !imageUploading;
+
+  const clearBurnLongPress = () => {
+    if (burnLongPressTimerRef.current !== null) {
+      window.clearTimeout(burnLongPressTimerRef.current);
+      burnLongPressTimerRef.current = null;
+    }
+  };
+
+  // 发送普通文字 / 代码
   const sendText = async () => {
     const content = draft;
     if (!content.trim() || sending) return;
-
-    if (inputKind === 'burn') {
-      const byteLen = new TextEncoder().encode(content).byteLength;
-      if (byteLen > config.maxBurnBytes) {
-        showError(`阅后即焚消息超过 ${Math.floor(config.maxBurnBytes / 1024)}KB 上限`);
-        return;
-      }
-      setSending(true);
-      try {
-        await sendBurnMessage(content, burnExpire);
-        setSendDissolveText(content.trim());
-        setSendDissolveRunId((n) => n + 1);
-        setDraft('');
-        if (composerExpanded) setComposerExpanded(false);
-        nearBottomRef.current = true;
-      } catch (err) {
-        showError((err as Error)?.message || '发送密信失败');
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
-
     if (content.length > config.maxTextLen) {
       showError(`内容超长（最多 ${config.maxTextLen} 字）`);
       return;
@@ -644,14 +679,9 @@ export default function Room() {
             </div>
           )}
 
-          {/* 主编辑容器 */}
-          <div
-            className={`relative flex-1 min-h-0 flex flex-col rounded-lg border overflow-hidden transition-colors ${
-              inputKind === 'burn'
-                ? 'border-amber-400 bg-[#fdf8ec] focus-within:border-rose-500 focus-within:ring-2 focus-within:ring-amber-100'
-                : 'border-gray-300 bg-white focus-within:border-primary focus-within:ring-2 focus-within:ring-indigo-100'
-            }`}
-          >
+          {/* 主编辑容器（外层 relative 承载火漆期限浮层避免被 overflow-hidden 裁剪） */}
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <div className="relative flex-1 min-h-0 flex flex-col rounded-lg border border-gray-300 bg-white focus-within:border-primary focus-within:ring-2 focus-within:ring-indigo-100 overflow-hidden">
             {/* 焚语发送瞬间的墨屑消散过渡层 */}
             {sendDissolveText && (
               <InkDissolveCanvas
@@ -722,14 +752,8 @@ export default function Room() {
               <textarea
                 ref={composerRef}
                 value={draft}
-                onChange={(e) =>
-                  setDraft(
-                    inputKind === 'burn'
-                      ? e.target.value
-                      : e.target.value.slice(0, config.maxTextLen),
-                  )
-                }
-                onPaste={inputKind === 'burn' ? undefined : onPasteFile}
+                onChange={(e) => setDraft(e.target.value.slice(0, config.maxTextLen))}
+                onPaste={onPasteFile}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                     e.preventDefault();
@@ -738,16 +762,8 @@ export default function Room() {
                     setComposerExpanded(false);
                   }
                 }}
-                placeholder={
-                  inputKind === 'burn'
-                    ? '🔥 阅后即焚模式：未读永存，拆封即焚…（Ctrl + Enter 封印送出）'
-                    : '输入消息…（Ctrl + Enter 发送，支持粘贴截图或拖入文件）'
-                }
-                className={`w-full flex-1 min-h-0 resize-none bg-transparent px-3 pt-2.5 pb-11 pr-9 text-base sm:text-sm focus:outline-none ${
-                  inputKind === 'burn'
-                    ? 'text-amber-950 placeholder:text-amber-900/45'
-                    : 'text-gray-800 placeholder:text-gray-400'
-                }`}
+                placeholder="输入消息…（Ctrl + Enter 发送，支持粘贴截图或拖入文件）"
+                className="w-full flex-1 min-h-0 resize-none bg-transparent px-3 pt-2.5 pb-11 pr-9 text-base sm:text-sm text-gray-800 placeholder:text-gray-400 focus:outline-none"
               />
             )}
 
@@ -771,30 +787,15 @@ export default function Room() {
               className={`absolute bottom-1.5 right-2 flex items-center gap-1.5 z-10 rounded-lg px-1 py-0.5 ${
                 inputKind === 'code'
                   ? 'bg-[#21252b]/95 border border-white/10'
-                  : inputKind === 'burn'
-                    ? 'bg-[#fdf8ec]/95'
-                    : 'bg-white/90'
+                  : 'bg-white/90'
               }`}
             >
               <button
                 type="button"
-                onClick={() => setInputKind((k) => (k === 'burn' ? 'text' : 'burn'))}
-                title={inputKind === 'burn' ? '退出阅后即焚模式' : '切换为阅后即焚模式（未读永存 · 拆封即焚）'}
-                aria-label="阅后即焚模式"
-                className={`px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
-                  inputKind === 'burn'
-                    ? 'bg-rose-700 text-amber-50'
-                    : inputKind === 'code'
-                      ? 'text-gray-300 hover:bg-white/10 hover:text-white'
-                      : 'text-gray-500 hover:bg-amber-50 hover:text-rose-700'
-                }`}
-              >
-                🔥
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setInputKind((k) => (k === 'code' ? 'text' : 'code'))}
+                onClick={() => {
+                  setBurnMenuOpen(false);
+                  setInputKind((k) => (k === 'code' ? 'text' : 'code'));
+                }}
                 title={inputKind === 'code' ? '切换为普通文本' : '切换为代码模式'}
                 aria-label="代码模式"
                 className={`p-1.5 rounded-lg transition-colors ${
@@ -835,17 +836,59 @@ export default function Room() {
                 <PhotoIcon />
               </button>
 
+              {inputKind === 'text' && (
+                <button
+                  ref={burnBtnRef}
+                  type="button"
+                  disabled={!canSendBurn}
+                  title="点击火漆发送（未读永存 · 拆封即焚）；长按或右键选择兜底期限"
+                  aria-label="火漆发送"
+                  aria-haspopup="menu"
+                  aria-expanded={burnMenuOpen}
+                  onPointerDown={() => {
+                    if (!canSendBurn) return;
+                    burnLongPressFiredRef.current = false;
+                    clearBurnLongPress();
+                    burnLongPressTimerRef.current = window.setTimeout(() => {
+                      burnLongPressFiredRef.current = true;
+                      setBurnMenuOpen(true);
+                    }, 450);
+                  }}
+                  onPointerUp={clearBurnLongPress}
+                  onPointerLeave={clearBurnLongPress}
+                  onPointerCancel={clearBurnLongPress}
+                  onContextMenu={(e) => {
+                    if (!canSendBurn) return;
+                    e.preventDefault();
+                    clearBurnLongPress();
+                    burnLongPressFiredRef.current = true;
+                    setBurnMenuOpen((v) => !v);
+                  }}
+                  onClick={() => {
+                    if (!canSendBurn) return;
+                    if (burnLongPressFiredRef.current) {
+                      burnLongPressFiredRef.current = false;
+                      return;
+                    }
+                    void sendBurnNow('never');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors select-none touch-none ${
+                    canSendBurn
+                      ? 'bg-rose-700 hover:bg-rose-800 text-amber-50'
+                      : 'bg-gray-200 text-gray-400 cursor-not-allowed opacity-60'
+                  }`}
+                >
+                  🔥
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void sendText()}
                 disabled={sending || !draft.trim()}
-                className={`ml-0.5 px-3.5 py-1.5 rounded-lg disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-medium transition-colors ${
-                  inputKind === 'burn'
-                    ? 'bg-rose-700 hover:bg-rose-800'
-                    : 'bg-primary hover:bg-opacity-90'
-                }`}
+                className="ml-0.5 px-3.5 py-1.5 rounded-lg bg-primary hover:bg-opacity-90 disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-medium transition-colors"
               >
-                {sending ? '发送中' : inputKind === 'burn' ? '封印送出' : '发送'}
+                {sending ? '发送中' : '发送'}
               </button>
             </div>
 
@@ -870,51 +913,58 @@ export default function Room() {
                 e.target.value = '';
               }}
             />
+            </div>
+
+            {/* 长按/右键 🔥 弹出的火漆兜底期限选择菜单 */}
+            {burnMenuOpen && (
+              <div
+                ref={burnMenuRef}
+                role="menu"
+                aria-label="选择火漆密信保存期限"
+                className="absolute bottom-11 right-16 z-30 min-w-[148px] rounded-xl border border-amber-200 bg-[#fdf8ec] shadow-xl p-1.5 text-xs text-amber-950"
+              >
+                <div className="px-2.5 py-1 text-[11px] text-amber-900/65 font-medium">
+                  🔥 火漆发送 · 未读期限
+                </div>
+                {config.burnExpireTiers.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void sendBurnNow(t.key)}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-700 hover:text-amber-50 transition-colors flex items-center justify-between gap-2"
+                  >
+                    <span>{t.label}</span>
+                    {t.key === 'never' && (
+                      <span className="text-[10px] opacity-70">默认</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 底部微调信息条 */}
           <div className="shrink-0 mt-1 flex items-center justify-between gap-2 text-[11px] text-gray-400 px-0.5">
             <div className="flex items-center gap-2">
-              {inputKind === 'burn' ? (
-                <>
-                  <select
-                    value={burnExpire}
-                    onChange={(e) => setBurnExpire(e.target.value)}
-                    aria-label="阅后即焚兜底有效期"
-                    className="text-[11px] text-rose-800 rounded border border-amber-300 px-1.5 py-0.5 bg-amber-50 outline-none"
-                  >
-                    {config.burnExpireTiers.map((t) => (
-                      <option key={t.key} value={t.key}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="text-amber-800/80">未读永存 · 拆封即焚</span>
-                </>
-              ) : (
-                <>
-                  <select
-                    value={textExpire}
-                    onChange={(e) => setTextExpire(e.target.value)}
-                    aria-label="消息默认有效期"
-                    className="text-[11px] text-gray-500 rounded border border-gray-200 px-1.5 py-0.5 bg-gray-50 outline-none"
-                  >
-                    {config.textExpireTiers.map((t) => (
-                      <option key={t.key} value={t.key}>
-                        {t.label}后过期
-                      </option>
-                    ))}
-                  </select>
-                  <span className="hidden sm:inline">
-                    图片 ≤{formatBytes(config.fileMaxBytes)} 暂存 · 所有文件 P2P 直传
-                  </span>
-                </>
-              )}
+              <select
+                value={textExpire}
+                onChange={(e) => setTextExpire(e.target.value)}
+                aria-label="消息默认有效期"
+                className="text-[11px] text-gray-500 rounded border border-gray-200 px-1.5 py-0.5 bg-gray-50 outline-none"
+              >
+                {config.textExpireTiers.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    {t.label}后过期
+                  </option>
+                ))}
+              </select>
+              <span className="hidden sm:inline">
+                图片 ≤{formatBytes(config.fileMaxBytes)} 暂存 · 点 🔥 火漆发送，长按选期限
+              </span>
             </div>
             <span>
-              {inputKind === 'burn'
-                ? `${new TextEncoder().encode(draft).byteLength}/${config.maxBurnBytes} B`
-                : `${draft.length}/${config.maxTextLen}`}
+              {draft.length}/{config.maxTextLen}
             </span>
           </div>
         </div>

@@ -27,3 +27,11 @@
 npm run typecheck
 npm test
 ```
+
+## GitHub Actions 自动部署（可选）
+仓库已包含 `.github/workflows/deploy.yml`（推送 `main` 自动构建前端、检查 Worker 类型并执行 `wrangler deploy`，默认不自动跑远程 D1 迁移）。只需在 GitHub 仓库配置 **3 个 Secrets**：
+- `CLOUDFLARE_API_TOKEN`：Cloudflare API Token（使用 **Edit Cloudflare Workers** 模板创建）
+- `CLOUDFLARE_ACCOUNT_ID`：Cloudflare 账号 ID
+- `WRANGLER_JSONC`：本地 `worker/wrangler.jsonc` 的完整内容
+
+线上 `AUTH_SECRET` 通过 `wrangler secret put AUTH_SECRET` 单独注入，后续 CI 部署会自动保留。
