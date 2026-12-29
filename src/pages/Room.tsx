@@ -13,6 +13,7 @@ import { copyTextToClipboard, fmtNumber, isSupportedServerImage } from '../utils
 import type { Message } from '../types';
 import MessageItem from '../components/MessageItem';
 import Modal from '../components/Modal';
+import HandwritingModal from '../components/HandwritingModal';
 
 const LazyCodeMirrorPane = lazy(() => import('../components/CodeMirrorPane'));
 
@@ -106,6 +107,7 @@ export default function Room() {
 
   // 二维码弹窗
   const [qrOpen, setQrOpen] = useState(false);
+  const [handwritingOpen, setHandwritingOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrCopied, setQrCopied] = useState(false);
   const qrCopyTimerRef = useRef<number | null>(null);
@@ -373,8 +375,8 @@ export default function Room() {
   };
 
   // 图片直传至服务器 R2（≤5MB），超限/配额满弹窗引导转 P2P
-  const uploadImageDirect = async (file: File) => {
-    if (imageUploading) return;
+  const uploadImageDirect = async (file: File): Promise<boolean> => {
+    if (imageUploading) return false;
     if (composerExpanded) setComposerExpanded(false);
 
     if (file.size > config.fileMaxBytes) {
@@ -383,7 +385,7 @@ export default function Room() {
         title: '图片超过服务器保存上限',
         reason: `当前图片大小 ${formatBytes(file.size)}，超过了服务器临时保存上限（${formatBytes(config.fileMaxBytes)}）。可以改为浏览器点对点直传，不限大小且不经过服务器。`,
       });
-      return;
+      return false;
     }
 
     setImageUploading({ name: file.name || '图片', pct: 0 });
@@ -394,6 +396,7 @@ export default function Room() {
       mergeMessages([msg]);
       nearBottomRef.current = true;
       void syncLatest();
+      return true;
     } catch (err) {
       const status = (err as ApiError)?.status || 0;
       const errText = (err as Error)?.message || '图片上传失败';
@@ -406,6 +409,7 @@ export default function Room() {
       } else {
         showError(errText);
       }
+      return false;
     } finally {
       setImageUploading(null);
     }
@@ -836,6 +840,21 @@ export default function Room() {
                 <PhotoIcon />
               </button>
 
+              <button
+                type="button"
+                onClick={() => setHandwritingOpen(true)}
+                disabled={Boolean(imageUploading)}
+                title="手写板（发送为图片）"
+                aria-label="打开手写板"
+                className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                  inputKind === 'code'
+                    ? 'text-gray-300 hover:bg-white/10 hover:text-white'
+                    : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800'
+                }`}
+              >
+                <PencilIcon />
+              </button>
+
               {inputKind === 'text' && (
                 <button
                   ref={burnBtnRef}
@@ -1082,6 +1101,14 @@ export default function Room() {
           onFinished={() => setRevealedBurn(null)}
         />
       )}
+
+      {/* 手写画板弹窗 */}
+      <HandwritingModal
+        isOpen={handwritingOpen}
+        sending={Boolean(imageUploading)}
+        onClose={() => setHandwritingOpen(false)}
+        onSend={uploadImageDirect}
+      />
     </div>
   );
 }
@@ -1156,6 +1183,15 @@ function PhotoIcon() {
       <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
       <circle cx="8.5" cy="8.5" r="1.5" />
       <polyline points="21 15 16 10 5 21" />
+    </svg>
+  );
+}
+
+function PencilIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5" aria-hidden="true">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
     </svg>
   );
 }
