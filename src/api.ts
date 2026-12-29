@@ -112,22 +112,35 @@ export function uploadFile(
   senderTag: string,
   onProgress: (pct: number) => void,
 ): Promise<Message> {
-  const doUpload = (token: string | null): Promise<Message> =>
+  const doUpload = (token: string | null, retried = false): Promise<Message> =>
     new Promise((resolve, reject) => {
+      if (!token) {
+        if (!retried) {
+          const roomToken = getCachedRoomToken(holeId);
+          if (roomToken) {
+            enterHole(holeId, roomToken)
+              .then(() => doUpload(getCachedToken(holeId), true))
+              .then(resolve, reject);
+            return;
+          }
+        }
+        reject(new ApiError('尚未登录该空间', 401));
+        return;
+      }
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `/api/holes/${encodeURIComponent(holeId)}/files`);
-      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
       };
       xhr.onload = async () => {
-        if (xhr.status === 401) {
+        if (xhr.status === 401 && !retried) {
           clearCachedToken(holeId);
           const roomToken = getCachedRoomToken(holeId);
           if (roomToken) {
             try {
               await enterHole(holeId, roomToken);
-              resolve(await doUpload(getCachedToken(holeId)));
+              resolve(await doUpload(getCachedToken(holeId), true));
               return;
             } catch (err) {
               reject(err);
@@ -191,12 +204,17 @@ export async function extendMessage(holeId: string, msgId: number, expireKey: st
   return (await res.json()) as { id: number; expireAt: number };
 }
 
-export async function p2pBind(holeId: string, msgId: number, peerId: string, senderTag?: string): Promise<{ id: number; peerId: string }> {
+export async function p2pBind(
+  holeId: string,
+  msgId: number,
+  peerId: string,
+  senderTag?: string,
+): Promise<{ id: number; peerId: string; senderTag?: string }> {
   const res = await authFetch(holeId, `/api/holes/${encodeURIComponent(holeId)}/messages/${msgId}/p2p-bind`, {
     method: 'POST',
     body: JSON.stringify({ peerId, senderTag }),
   });
-  return (await res.json()) as { id: number; peerId: string };
+  return (await res.json()) as { id: number; peerId: string; senderTag?: string };
 }
 
 export async function createWsTicket(holeId: string): Promise<string> {

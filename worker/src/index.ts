@@ -10,6 +10,7 @@ import {
   MAX_BURN_INK_STROKES,
   MAX_GIF_FRAMES,
   MAX_UNREAD_BURN_PER_HOLE,
+  STATS_CACHE_TTL_SECONDS,
   TEXT_EXPIRE_TIERS,
   TOKEN_TTL_SECONDS,
   maxTierSeconds,
@@ -307,10 +308,54 @@ function handleConfig(env: Env): Response {
   });
 }
 
-async function handleStats(env: Env): Promise<Response> {
+let statsMemoryCache: { expiresAtMs: number; body: string } | null = null;
+
+async function handleStats(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const cacheHeaders = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': `public, max-age=${STATS_CACHE_TTL_SECONDS}`,
+  };
+  const nowMs = Date.now();
+  if (statsMemoryCache && statsMemoryCache.expiresAtMs > nowMs) {
+    return new Response(statsMemoryCache.body, { status: 200, headers: cacheHeaders });
+  }
+
+  const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
+  const cacheUrl = new URL('/api/stats', request.url);
+  const edgeCacheKey = new Request(cacheUrl.toString(), { method: 'GET' });
+  if (edgeCache) {
+    try {
+      const cached = await edgeCache.match(edgeCacheKey);
+      if (cached) {
+        const body = await cached.text();
+        statsMemoryCache = { expiresAtMs: nowMs + STATS_CACHE_TTL_SECONDS * 1000, body };
+        return new Response(body, { status: 200, headers: cacheHeaders });
+      }
+    } catch {
+      // 边缘缓存读取异常时回退到 D1 查询
+    }
+  }
+
   const cfg = getRuntimeConfig(env);
   const stats = await getGlobalStats(env.DB, cfg.globalQuotaBytes, nowUnixSec());
-  return jsonResponse(stats);
+  const body = JSON.stringify(stats);
+  statsMemoryCache = { expiresAtMs: nowMs + STATS_CACHE_TTL_SECONDS * 1000, body };
+  const response = new Response(body, { status: 200, headers: cacheHeaders });
+
+  if (edgeCache) {
+    const putPromise = edgeCache.put(edgeCacheKey, response.clone()).catch(() => {
+      // 忽略边缘缓存写入失败
+    });
+    if (ctx) {
+      ctx.waitUntil(putPromise);
+    }
+  }
+
+  return response;
 }
 
 async function handleListMessages(
@@ -705,8 +750,11 @@ async function handleP2PBind(
   const ok = await bindP2PPeer(env.DB, holeId, msgId, peerId, senderTag, nowUnixSec());
   if (!ok) return jsonError('消息不存在或已过期', 404);
 
-  await broadcastToRoom(env, holeId, { type: 'msg.update', id: msgId, peerId });
-  return jsonResponse({ id: msgId, peerId });
+  const updatePayload: { id: number; peerId: string; senderTag?: string } = senderTag
+    ? { id: msgId, peerId, senderTag }
+    : { id: msgId, peerId };
+  await broadcastToRoom(env, holeId, { type: 'msg.update', ...updatePayload });
+  return jsonResponse(updatePayload);
 }
 
 async function handleBurnOpen(
@@ -790,7 +838,7 @@ async function handleWsUpgrade(request: Request, env: Env): Promise<Response> {
   return stub.fetch(forwardUrl.toString(), request);
 }
 
-async function routeApi(request: Request, env: Env): Promise<Response> {
+async function routeApi(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
   const method = request.method;
@@ -817,7 +865,7 @@ async function routeApi(request: Request, env: Env): Promise<Response> {
     return handleConfig(env);
   }
   if (pathname === '/api/stats' && method === 'GET') {
-    return handleStats(env);
+    return handleStats(request, env, ctx);
   }
   if (pathname === '/api/ws-ticket' && method === 'POST') {
     return handleWsTicket(request, env);
@@ -878,7 +926,7 @@ async function routeApi(request: Request, env: Env): Promise<Response> {
 }
 
 const worker: ExportedHandler<Env> = {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const isApi = url.pathname.startsWith('/api/');
     const isWs = url.pathname === '/ws';
@@ -893,7 +941,7 @@ const worker: ExportedHandler<Env> = {
       }
 
       if (isApi) {
-        const res = await routeApi(request, env);
+        const res = await routeApi(request, env, ctx);
         return withSecurityHeaders(res, request, env, true);
       }
 

@@ -48,7 +48,9 @@ export const MAX_UPLOADS_PER_MIN = 10;
 
 export const R2_DELETE_BATCH_SIZE = 1000;
 export const CLEANUP_DB_BATCH_SIZE = 500;
+export const CLEANUP_DB_DELETE_CHUNK_SIZE = 80;
 export const IDLE_HOLE_TTL_SECONDS = 24 * 3600;
+export const STATS_CACHE_TTL_SECONDS = 60;
 
 export const DEFAULT_PUBLIC_STUN_URLS = [
   'stun:stun.cloudflare.com:3478',

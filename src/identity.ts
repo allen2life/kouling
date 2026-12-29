@@ -164,7 +164,11 @@ export function cacheToken(holeId: string, token: string, expiresIn: number): vo
 
 export function clearCachedToken(holeId: string): void {
   tokenMemory.delete(holeId);
-  sessionStorage.removeItem('wh_token_' + holeId);
+  try {
+    sessionStorage.removeItem('wh_token_' + holeId);
+  } catch {
+    // ignore
+  }
 }
 
 export function getSentFileIds(): Set<string> {

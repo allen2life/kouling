@@ -115,7 +115,7 @@ export type WSServerEvent =
   | { type: 'peer-updated'; peer: PeerInfo }
   | { type: 'peer-left'; peerId: string; onlineCount: number }
   | { type: 'msg.new'; message: Message }
-  | { type: 'msg.update'; id: number; expireAt?: number; peerId?: string }
+  | { type: 'msg.update'; id: number; expireAt?: number; peerId?: string; senderTag?: string }
   | { type: 'msg.burned'; id: number; burnedBy?: string; burnedAt?: number }
   | { type: 'pong' }
   | SignalMessage;

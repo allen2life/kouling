@@ -492,6 +492,7 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
                     ...m,
                     expireAt: ev.expireAt !== undefined ? ev.expireAt : m.expireAt,
                     peerId: ev.peerId !== undefined ? ev.peerId : m.peerId,
+                    senderTag: ev.senderTag !== undefined ? ev.senderTag : m.senderTag,
                   }
                 : m,
             ),
@@ -522,15 +523,17 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
     }, 6000);
 
     const w = window as unknown as Record<string, unknown>;
-    w.__whDebug = {
-      p2p,
-      myPeerId: MY_PEER_ID,
-      getMyPeerId: () => MY_PEER_ID,
-      getHoleId: () => holeId,
-      getOnlinePeers: () => onlinePeersRef.current,
-      getMessages: () => messagesRef.current,
-      ws: () => ws,
-    };
+    if (import.meta.env.DEV) {
+      w.__whDebug = {
+        p2p,
+        myPeerId: MY_PEER_ID,
+        getMyPeerId: () => MY_PEER_ID,
+        getHoleId: () => holeId,
+        getOnlinePeers: () => onlinePeersRef.current,
+        getMessages: () => messagesRef.current,
+        ws: () => ws,
+      };
+    }
 
     const expireTimer = window.setInterval(() => {
       const now = Math.floor(Date.now() / 1000);
@@ -564,8 +567,10 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
       p2p.close();
       if (wsRef.current === ws) wsRef.current = null;
       if (p2pRef.current === p2p) p2pRef.current = null;
-      const curDebug = w.__whDebug as { p2p?: P2PManager } | undefined;
-      if (curDebug?.p2p === p2p) delete w.__whDebug;
+      if (import.meta.env.DEV) {
+        const curDebug = w.__whDebug as { p2p?: P2PManager } | undefined;
+        if (curDebug?.p2p === p2p) delete w.__whDebug;
+      }
     };
   }, [authState, holeId, mergeMessages, showError, syncLatest]);
 
@@ -630,7 +635,17 @@ export function HoleSessionLayout({ children }: { children?: ReactNode }) {
   const bindPeerHandler = useCallback(
     async (msgId: number, peerId: string) => {
       const r = await p2pBind(holeId, msgId, peerId, tagRef.current);
-      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, peerId: r.peerId } : m)));
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                peerId: r.peerId,
+                senderTag: r.senderTag !== undefined ? r.senderTag : m.senderTag,
+              }
+            : m,
+        ),
+      );
     },
     [holeId],
   );

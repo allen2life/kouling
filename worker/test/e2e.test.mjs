@@ -816,3 +816,116 @@ test('8. WebSocket 实时改名（peer-rename -> peer-updated、清洗与新成�
 
   await Promise.all([clientA.close(), clientB.close(), clientC.close()]);
 });
+
+test('9. 定时清理超过 100 条过期消息不触发 D1 参数上限', async () => {
+  const { holeId } = await enter('cleanup.over.100');
+  const now = Math.floor(Date.now() / 1000);
+  const past = now - 120;
+  const future = now + 3600;
+
+  const insertStmt = env.DB.prepare(
+    `INSERT INTO messages
+     (hole_id, kind, content, meta, file_path, file_size, sender_tag, peer_id, created_at, expire_at)
+     VALUES (?, ?, ?, '{}', '', 0, 'tester', '', ?, ?)`,
+  );
+
+  // 写入 125 条已过期消息（超过 D1 单条 SQL 100 参数硬上限），再加 1 条未过期消息和 1 条未读焚语
+  const stmts = [];
+  for (let i = 0; i < 125; i++) {
+    stmts.push(insertStmt.bind(holeId, 'text', `expired-${i}`, past - 60, past));
+  }
+  stmts.push(insertStmt.bind(holeId, 'text', 'still-active', now, future));
+  stmts.push(insertStmt.bind(holeId, 'burn', 'unread-burn', now, 0));
+  await env.DB.batch(stmts);
+
+  const cronRes = await worker.scheduled({ cron: '0 * * * *', scheduledTime: new Date() });
+  assert.equal(cronRes.outcome, 'ok');
+
+  const remaining = await env.DB.prepare(
+    'SELECT kind, content, expire_at FROM messages WHERE hole_id = ? ORDER BY id',
+  )
+    .bind(holeId)
+    .all();
+  assert.equal(remaining.results.length, 2);
+  assert.deepEqual(
+    remaining.results.map((r) => r.content),
+    ['still-active', 'unread-burn'],
+  );
+});
+
+test('10. p2p-bind 同步更新并广播 senderTag，/api/stats 启用短时缓存', async () => {
+  const { holeId, token } = await enter('p2p.bind.senderTag');
+  const wsBase = String(baseUrl).replace(/^http/, 'ws').replace(/\/$/, '');
+
+  const ticketRes = await apiFetch('/api/ws-ticket', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  assert.equal(ticketRes.status, 200);
+  const { ticket } = await ticketRes.json();
+
+  const listener = await openWs(
+    `${wsBase}/ws?ticket=${encodeURIComponent(ticket)}&peerId=p2p-watch&tag=Watcher`,
+  );
+  await listener.waitFor((m) => m.type === 'hello');
+
+  const fileId = crypto.randomUUID();
+  const initialPeerId = crypto.randomUUID();
+  const nextPeerId = crypto.randomUUID();
+
+  const createRes = await apiFetch(`/api/holes/${holeId}/messages`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      kind: 'p2p_file',
+      content: 'archive.zip',
+      meta: { fileId, size: 1024, mime: 'application/zip' },
+      expireKey: '2h',
+      peerId: initialPeerId,
+      senderTag: 'OldSender',
+    }),
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+
+  const bindRes = await apiFetch(`/api/holes/${holeId}/messages/${created.id}/p2p-bind`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ peerId: nextPeerId, senderTag: '  NewSender\r\n  ' }),
+  });
+  assert.equal(bindRes.status, 200);
+  const bindBody = await bindRes.json();
+  assert.deepEqual(bindBody, {
+    id: created.id,
+    peerId: nextPeerId,
+    senderTag: 'NewSender',
+  });
+
+  const updateEv = await listener.waitFor(
+    (m) => m.type === 'msg.update' && m.id === created.id,
+  );
+  assert.equal(updateEv.peerId, nextPeerId);
+  assert.equal(updateEv.senderTag, 'NewSender');
+  await listener.close();
+
+  // 验证 /api/stats 返回缓存响应头且短时间内命中缓存
+  const stats1 = await apiFetch('/api/stats');
+  assert.equal(stats1.status, 200);
+  assert.equal(stats1.headers.get('cache-control'), 'public, max-age=60');
+  const body1 = await stats1.json();
+  assert.ok(typeof body1.holes === 'number' && typeof body1.messages === 'number');
+
+  // 紧接着新增一条消息，60 秒内再次请求 /api/stats 应命中缓存，不重复全表扫描
+  const extraMsg = await apiFetch(`/api/holes/${holeId}/messages`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ kind: 'text', content: 'after-stats', expireKey: '2h' }),
+  });
+  assert.equal(extraMsg.status, 201);
+
+  const stats2 = await apiFetch('/api/stats?bypass=1');
+  assert.equal(stats2.status, 200);
+  assert.equal(stats2.headers.get('cache-control'), 'public, max-age=60');
+  const body2 = await stats2.json();
+  assert.deepEqual(body2, body1);
+});

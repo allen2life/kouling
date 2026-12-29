@@ -1,5 +1,6 @@
 import {
   CLEANUP_DB_BATCH_SIZE,
+  CLEANUP_DB_DELETE_CHUNK_SIZE,
   IDLE_HOLE_TTL_SECONDS,
   R2_DELETE_BATCH_SIZE,
 } from './config';
@@ -15,6 +16,17 @@ export interface CleanupSummary {
 interface ExpiredRow {
   id: number;
   file_path: string;
+}
+
+async function deleteMessagesByIdsInChunks(db: D1Database, ids: number[]): Promise<void> {
+  // Cloudflare D1 单条 SQL 绑定参数硬上限为 100，按 <= 80 分片执行避免 too many SQL variables
+  for (let i = 0; i < ids.length; i += CLEANUP_DB_DELETE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + CLEANUP_DB_DELETE_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    await db.prepare(`DELETE FROM messages WHERE id IN (${placeholders})`)
+      .bind(...chunk)
+      .run();
+  }
 }
 
 async function deleteR2KeysInBatches(bucket: R2Bucket, keys: string[]): Promise<number> {
@@ -51,10 +63,7 @@ export async function cleanupExpiredMessages(
     if (rows.length === 0) break;
 
     const ids = rows.map((r) => r.id);
-    const placeholders = ids.map(() => '?').join(',');
-    await env.DB.prepare(`DELETE FROM messages WHERE id IN (${placeholders})`)
-      .bind(...ids)
-      .run();
+    await deleteMessagesByIdsInChunks(env.DB, ids);
     deletedMessages += rows.length;
 
     const r2Keys = rows.map((r) => r.file_path).filter((k) => Boolean(k));
