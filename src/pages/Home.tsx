@@ -150,8 +150,8 @@ export default function Home() {
                   className="w-full py-1.5 px-3 bg-primary text-white rounded hover:bg-opacity-90 disabled:opacity-60 transition-colors"
                 >
                   <span className="flex items-center justify-center gap-1.5">
-                    <SignalIcon />
-                    <span>{busy ? '发送中...' : '发送'}</span>
+                    <EnterIcon />
+                    <span>{busy ? '进入中...' : '进入'}</span>
                   </span>
                 </button>
               </form>
@@ -165,19 +165,21 @@ export default function Home() {
   );
 }
 
-function SignalIcon() {
+function EnterIcon() {
   return (
     <svg
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.8"
+      strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className="w-6 h-6 shrink-0"
+      className="w-5 h-5 shrink-0"
       aria-hidden="true"
     >
-      <path d="M9.348 14.652a3.75 3.75 0 0 1 0-5.304m5.304 0a3.75 3.75 0 0 1 0 5.304m-7.425 2.121a6.75 6.75 0 0 1 0-9.546m9.546 0a6.75 6.75 0 0 1 0 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.807 3.808 9.98 0 13.788M12 12h.008v.008H12V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
+      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+      <polyline points="10 17 15 12 10 7" />
+      <line x1="15" y1="12" x2="3" y2="12" />
     </svg>
   );
 }
